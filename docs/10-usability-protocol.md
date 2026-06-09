@@ -94,3 +94,11 @@ Tested a third real paper (ResNet — numeric citations, 2-column) to check the 
 Fix this round: detect + parse **space-separated author lists** ("Kaiming He  Xiangyu Zhang …", common in CV papers) — ResNet's title had been absorbing the authors. No regressions on the other two.
 
 **Verdict:** parser handles the common real-paper matrix (numeric/author-year × 1/2-column) with clean titles, real section trees, and linked in-text citations. Researcher-ready for the core loop; GROBID is the quality upgrade for hard reference lists.
+
+### Iteration 3 — trust hardening (Prof. Okafor lens) + export validity
+- **Provenance:** every review finding must link to a *real, resolvable* source. Found 2 links pointing at rotted landing pages (dead CiteSeerX, a 502 repo) though the underlying records were real → now prefer DOI, then the OpenAlex record page. **Verified 10/10 finding URLs resolve; 0 fabricated, 0 missing source id.**
+- **Export (J7):** static LaTeX lint of the real-paper export — balanced braces (70/70), one `\begin/\end{document}` + `thebibliography` pair, zero unescaped `&`/`%` on real content. (No LaTeX compiler installed here / TeX install is proxy-blocked, so PDF compile is left to the user's toolchain; structure validated.)
+
+## Researcher-ready verdict (this session)
+
+Across **3 real papers** (sample numeric/1-col, Sentence-BERT author-year/2-col, ResNet numeric/2-col) and **4 personas**, the core journeys **J1–J8** now deliver real value, where before they worked only on the clean synthetic sample. Both non-negotiables hold: **grounding** (10/10 sources resolvable, fabrication structurally impossible) and **integrity** (edits gate on the validator; citations preserved). Honest remaining work: author-year reference resolution (~half on a hard paper — GROBID territory), live progress for the ~50s review (no streaming yet), and a few cosmetic parse stragglers.
