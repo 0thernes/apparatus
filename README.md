@@ -49,7 +49,7 @@ Then, in the browser:
 
 **Keys.** Parsing and citation **resolution need no key** (OpenAlex · Crossref · Semantic Scholar). **Review and editing** use a BYOK key — set it in `.env.local` or paste it in the UI (session‑only); the model list is fetched live, so the latest models appear automatically.
 
-**Sample paper.** `npm run sample` (re)generates `~/Downloads/sample-paper.pdf` — it cites *real* papers, so resolution actually resolves, and includes one deliberately weak citation for the claim‑audit to catch.
+**Sample paper.** A sample is bundled — just click **Load the sample paper** in the app (no setup). It cites *real* papers (so resolution actually resolves) and includes one deliberately weak citation for the claim‑audit to catch. To regenerate it you only need Python + `pip install fpdf2`, then `python tools/make_sample_paper.py`.
 
 **Corporate networks.** The `dev`/`start` scripts point `NODE_EXTRA_CA_CERTS` at the system CA bundle so Node trusts a TLS‑inspecting proxy; without it, scholarly‑API calls fail with `UNABLE_TO_GET_ISSUER_CERT_LOCALLY` (curl works, Node doesn't). It's a no‑op where the file is absent.
 
@@ -214,6 +214,7 @@ This repo is **design‑first**. Start here, in order:
 
 | Doc | What's inside |
 |---|---|
+| [`ARCHITECTURE.md`](ARCHITECTURE.md) | **Developer guide** — full repo map, system + module diagrams, request flows, and subsystem internals |
 | [`docs/01-vision-moats-landscape.md`](docs/01-vision-moats-landscape.md) | The user, the white space, the four moats, full competitive matrix + sources |
 | [`docs/02-architecture.md`](docs/02-architecture.md) | System architecture, the two zones, components, data flow, deployment |
 | [`docs/03-citation-parsing.md`](docs/03-citation-parsing.md) | **Required writeup #1** — PDF → normalized CSL‑JSON citations, stage by stage |
