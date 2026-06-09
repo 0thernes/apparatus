@@ -35,7 +35,17 @@ export function extractTitle(raw: string): string {
     .map((s) => s.trim())
     .filter(Boolean);
   if (sentences.length === 0) return raw.slice(0, 120);
-  // The venue sentence is the last one bearing a year; the title precedes it.
+  // Author-year style "Authors. Year. Title. Venue." — a segment that is just a year,
+  // with the title immediately after it (common in ACL/arXiv author-year references).
+  for (let i = 0; i < sentences.length - 1; i++) {
+    if (/^\(?(19|20)\d{2}[a-z]?\)?\.?$/.test(sentences[i])) {
+      const next = sentences[i + 1];
+      if (next && next.split(/\s+/).length >= 2 && /[a-z]/.test(next)) {
+        return next.replace(/\s+/g, " ").slice(0, 220);
+      }
+    }
+  }
+  // Otherwise: the venue sentence is the last one bearing a year; the title precedes it.
   let venueIdx = -1;
   for (let i = sentences.length - 1; i >= 0; i--) {
     if (/\b(19|20)\d{2}\b/.test(sentences[i])) {

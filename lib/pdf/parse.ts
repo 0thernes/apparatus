@@ -150,13 +150,33 @@ function isHeading(line: string): { ok: boolean; level: number; heading: string 
   if (!t || t.length > 80) return { ok: false, level: 0, heading: "" };
   const numbered = t.match(/^(\d+(?:\.\d+)*)\.?\s+([A-Z][\w\s,:\-]+)$/);
   if (numbered) {
-    const level = numbered[1].split(".").length;
-    return { ok: true, level, heading: t };
+    const first = parseInt(numbered[1].split(".")[0], 10);
+    // Section numbers are small; reject years (e.g. "2016. Learning…") and other large
+    // leading numbers — those are reference-entry lines, not section headings.
+    if (first >= 1 && first <= 40) {
+      const level = numbered[1].split(".").length;
+      return { ok: true, level, heading: t };
+    }
   }
-  if (HEADING_KEYWORDS.test(t) && t.split(" ").length <= 6) {
+  // Unnumbered headings: accept only when the WHOLE line is a known section name —
+  // prevents body fragments ("methods like SkipThought…") from being read as headings.
+  if (
+    /^(abstract|introduction|related work|background|prior work|methods?|methodology|approach|model|architecture|experiments?|experimental setup|setup|evaluation|results?(?: and discussion)?|analysis|discussion|limitations?|conclusions?(?: and future work)?|future work|references|bibliography|acknowledge?ments?|appendix)\.?:?$/i.test(
+      t
+    )
+  ) {
     return { ok: true, level: 1, heading: t };
   }
   return { ok: false, level: 0, heading: "" };
+}
+
+// Heuristic: does this line look like an author/affiliation block rather than title text?
+function looksLikeAuthors(l: string): boolean {
+  if (/\b(universit|laborator|\blab\b|department|institut|school of|college|@|www\.|\.edu|\.org)\b/i.test(l)) return true;
+  const names = (l.match(/\b[A-Z][a-z]+\b/g) || []).length;
+  const hasConj = /(\band\b|,|&)/.test(l);
+  const stopwordy = /\b(of|the|for|using|via|with|toward|towards|an?|on|in|to|from)\b/i.test(l);
+  return hasConj && names >= 2 && l.split(/\s+/).length <= 14 && !stopwordy;
 }
 
 function splitDocument(lines: string[]): {
@@ -165,15 +185,30 @@ function splitDocument(lines: string[]): {
   sectionsRaw: SectionRaw[];
   referencesRaw: string;
 } {
-  // Title = leading non-empty lines until the first heading/Abstract.
+  // Title = leading line(s) up to the author/affiliation line or the first heading.
   let i = 0;
-  const titleLines: string[] = [];
-  while (i < lines.length && !isHeading(lines[i]).ok && titleLines.length < 3) {
-    if (lines[i].trim()) titleLines.push(lines[i].trim());
+  while (i < lines.length && !lines[i].trim()) i++;
+  const titleParts: string[] = [];
+  while (i < lines.length && titleParts.length < 3) {
+    const l = lines[i].trim();
+    if (!l) { i++; continue; }
+    if (isHeading(l).ok) break;
+    if (titleParts.length >= 1 && looksLikeAuthors(l)) break;
+    titleParts.push(l);
     i++;
   }
-  const title = titleLines.slice(0, 2).join(" ");
-  const authorsLine = titleLines.slice(2).join(" ");
+  const title = titleParts.join(" ");
+  // Authors = following non-affiliation line(s) before the abstract/first heading.
+  const authorCands: string[] = [];
+  while (i < lines.length && authorCands.length < 4) {
+    const l = lines[i].trim();
+    if (!l) { i++; continue; }
+    if (isHeading(l).ok || /^abstract\b/i.test(l)) break;
+    authorCands.push(l);
+    i++;
+  }
+  const authorsLine =
+    authorCands.find((p) => looksLikeAuthors(p) && !/\b(universit|laborator|department|institut|@|www\.)/i.test(p)) || "";
 
   const sectionsRaw: SectionRaw[] = [];
   let referencesRaw = "";
