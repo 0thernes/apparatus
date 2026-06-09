@@ -27,6 +27,34 @@ Apparatus is the missing piece between them: **grounded peer review + an audit o
 
 ---
 
+## Run it locally
+
+No Docker required — the parser runs in‑process. Tested on Node 20.
+
+```bash
+git clone https://github.com/temm1e-labs/apparatus.git
+cd apparatus
+npm install
+cp .env.example .env.local      # add GEMINI_API_KEY or OPENAI_API_KEY (or paste a key in the UI)
+npm run dev                     # → http://localhost:3000
+```
+
+Then, in the browser:
+
+1. Drop a PDF — or click **Load the sample paper**.
+2. Watch it parse: structure + citations, each tagged **✓ resolved / ⚠ low‑confidence / ✕ unresolved**.
+3. Click **Peer review** for grounded findings (missing work + claim audit), each linked to a real source.
+4. Type a command — *"make the introduction shorter"*, *"add more citations to the introduction"* — and **Accept** the tracked change.
+5. **Export LaTeX**.
+
+**Keys.** Parsing and citation **resolution need no key** (OpenAlex · Crossref · Semantic Scholar). **Review and editing** use a BYOK key — set it in `.env.local` or paste it in the UI (session‑only); the model list is fetched live, so the latest models appear automatically.
+
+**Sample paper.** `npm run sample` (re)generates `~/Downloads/sample-paper.pdf` — it cites *real* papers, so resolution actually resolves, and includes one deliberately weak citation for the claim‑audit to catch.
+
+**Corporate networks.** The `dev`/`start` scripts point `NODE_EXTRA_CA_CERTS` at the system CA bundle so Node trusts a TLS‑inspecting proxy; without it, scholarly‑API calls fail with `UNABLE_TO_GET_ISSUER_CERT_LOCALLY` (curl works, Node doesn't). It's a no‑op where the file is absent.
+
+---
+
 ## The two promises we keep — by construction
 
 These are the project's load‑bearing invariants. Every architectural decision serves them.
@@ -199,11 +227,27 @@ This repo is **design‑first**. Start here, in order:
 
 ---
 
-## Status & roadmap
+## Status: working vertical slice
 
-**Phase 0 — design (complete):** invariants, typed IR, tool API, the two required writeups, security and evaluation models.
+The end‑to‑end workflow runs on a real paper: **upload → parse → resolve → grounded review → agentic edit → tracked‑changes approval → LaTeX export.** Both invariants are enforced (grounding at the citation‑adding tool; integrity by the validator gate). Verified on the sample paper — parse finds 5 sections / 8 citations (7 resolved against real DOIs), review returns grounded missing‑work + claim‑audit findings, "shorten" and "add citations" produce integrity‑green tracked changes.
 
-**Next — vertical slice:** `upload → parse → resolve → grounded review → one agentic edit → tracked‑changes approval → LaTeX export` on a single real arXiv paper, with both invariants and the Dual‑LLM boundary wired in from the start. See [`docs/09-roadmap.md`](docs/09-roadmap.md).
+### What's implemented
+- **Parse:** in‑process PDF parser (text‑layer reconstruction → structure → reference segmentation → in‑text linking), citation‑style detection, hidden‑instruction scan.
+- **Resolve:** the layered resolver (DOI → title‑targeted search → Jaccard/coverage/DOI scoring → cross‑source agreement → **abstain**) against OpenAlex · Crossref · Semantic Scholar.
+- **Review:** missing‑work (S2 recommendations + semantic search, deduped vs cited) and existing‑citation audit (abstract‑based NLI), every finding linked to a real source.
+- **Edit:** NL command → typed ops; the `[[cite:id]]` placeholder protocol; the deterministic integrity validator as a release gate; tracked‑changes diff + approve/undo.
+- **Export:** IR → LaTeX with stable cite keys + `thebibliography`.
+- **Models:** provider‑agnostic Gemini + OpenAI, BYOK, live model list.
+
+### Known limitations (honest)
+- **GROBID isn't wired yet.** The shipped parser is the in‑process fallback (great on born‑digital PDFs; weaker on scanned/2‑column/heavy‑math). GROBID is the designed production engine ([ADR‑0001](docs/adr/0001-grobid-for-parsing.md)); `GROBID_URL` is a reserved hook.
+- **Claim audit is abstract‑only** (not full‑text), and labeled as such; SOTA scientific NLI tops ~0.72 F1, so verdicts surface confidence and can abstain.
+- **Title‑identical reposts** (e.g. a blog embedding a paper's full title) can still resolve; we down‑rank them by DOI and Jaccard and otherwise flag `low_confidence` rather than assert — but one such case remains in the sample (`[2]`).
+- **Resolution speed** depends on the free APIs' rate limits (no key needed, but heavy use throttles); add a Semantic Scholar key to raise limits.
+- **citeproc** rendering is a focused IEEE/APA slice renderer behind a clean interface ([docs/05](docs/05-citation-model-and-export.md)); swapping in full citation.js/Pandoc is the next step. LaTeX export returns `.tex` (not a compiled PDF).
+- **No persistence / single session;** the Dual‑LLM quarantine and SSRF gauntlet are designed ([docs/06](docs/06-security.md)) with the hidden‑text scan implemented.
+
+Full plan: [`docs/09-roadmap.md`](docs/09-roadmap.md).
 
 ---
 

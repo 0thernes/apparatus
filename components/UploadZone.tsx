@@ -18,7 +18,8 @@ export function UploadZone({
   const handleFiles = useCallback(
     (files: FileList | null) => {
       const f = files?.[0];
-      if (f && f.type === "application/pdf") onUpload(f);
+      // Accept by MIME or extension — some browsers/OSes omit the PDF MIME type.
+      if (f && (f.type === "application/pdf" || /\.pdf$/i.test(f.name))) onUpload(f);
     },
     [onUpload]
   );

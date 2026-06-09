@@ -15,7 +15,7 @@ export interface WorkRecord {
 const MAILTO = process.env.OPENALEX_MAILTO || "apparatus@example.com";
 const S2_KEY = process.env.SEMANTIC_SCHOLAR_API_KEY || "";
 
-async function getJSON(url: string, opts: RequestInit = {}, ms = 12000): Promise<any | null> {
+async function getJSON(url: string, opts: RequestInit = {}, ms = 8000): Promise<any | null> {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), ms);
   try {
