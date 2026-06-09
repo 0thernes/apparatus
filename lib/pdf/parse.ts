@@ -183,6 +183,21 @@ function looksLikeAuthors(l: string): boolean {
   return toks.length >= 4 && toks.length <= 12 && capToks >= toks.length - 1 && !stopwordy;
 }
 
+// Heuristic: a line that is mostly math (PDFs store no math structure, so equations
+// extract as garbled glyph runs). We replace these with a clean "[equation]" placeholder
+// rather than letting the garble pollute the prose, the claim audit, and the export.
+function isEquationLine(l: string): boolean {
+  const t = l.trim();
+  if (t.length < 6) return false;
+  const tokens = t.split(/\s+/).filter(Boolean);
+  const realWords = (t.match(/\b[A-Za-z]{3,}\b/g) || []).length;
+  const mathSym = (t.match(/[=+\-±×÷·∑∏∫√≤≥≠≈∈∉→←↔∂∇⊕⊗⊙∥•‖^_]|\\[a-z]+/g) || []).length;
+  const digits = (t.match(/\d/g) || []).length;
+  const wordRatio = realWords / Math.max(1, tokens.length);
+  // strong math/number density AND very little prose
+  return mathSym + digits >= 6 && wordRatio < 0.35;
+}
+
 function splitDocument(lines: string[]): {
   title: string;
   authorsLine: string;
@@ -235,7 +250,7 @@ function splitDocument(lines: string[]): {
     if (inRefs) {
       referencesRaw += lines[i] + "\n";
     } else if (cur) {
-      cur.body += lines[i] + "\n";
+      cur.body += (isEquationLine(lines[i]) ? "[equation]" : lines[i]) + "\n";
     }
   }
 
@@ -246,7 +261,13 @@ function paragraphs(body: string): string[] {
   // Join wrapped lines; split on blank lines into paragraphs.
   const blocks = body
     .split(/\n\s*\n/)
-    .map((b) => b.replace(/\s*\n\s*/g, " ").replace(/\s+/g, " ").trim())
+    .map((b) =>
+      b
+        .replace(/\s*\n\s*/g, " ")
+        .replace(/\s+/g, " ")
+        .replace(/(\[equation\]\s*){2,}/g, "[equation] ") // collapse consecutive equation lines
+        .trim()
+    )
     .filter(Boolean);
   return blocks.length ? blocks : [body.replace(/\s+/g, " ").trim()].filter(Boolean);
 }
