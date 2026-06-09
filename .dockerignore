@@ -1,0 +1,9 @@
+node_modules
+.next
+.venv
+.git
+*.log
+.env.local
+.env
+Downloads
+npm-debug.log*

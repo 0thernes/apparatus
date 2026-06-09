@@ -1,9 +1,12 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
-  // unpdf ships a serverless pdf.js build; keep it external so Next doesn't try to bundle it.
+  output: "standalone", // lean, self-contained server for Docker
+
+  // unpdf/citation.js ship their own builds; keep them external so Next doesn't bundle them.
   experimental: {
     serverComponentsExternalPackages: ["unpdf", "@citation-js/core", "@citation-js/plugin-csl"],
+    outputFileTracingIncludes: { "/api/**": ["./assets/**"] }, // ship CSL styles + fixtures
   },
 };
 
