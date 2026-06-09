@@ -4,9 +4,9 @@
   "private": true,
   "description": "Grounded peer-review and citation-integrity workbench for your own manuscript.",
   "scripts": {
-    "dev": "NODE_EXTRA_CA_CERTS=$(test -f /etc/ssl/certs/ca-certificates.crt && echo /etc/ssl/certs/ca-certificates.crt) next dev",
+    "dev": "next dev",
     "build": "next build",
-    "start": "NODE_EXTRA_CA_CERTS=$(test -f /etc/ssl/certs/ca-certificates.crt && echo /etc/ssl/certs/ca-certificates.crt) next start",
+    "start": "next start",
     "lint": "next lint",
     "sample": "python3 tools/make_sample_paper.py ~/Downloads/sample-paper.pdf"
   },

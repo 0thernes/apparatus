@@ -51,7 +51,11 @@ Then, in the browser:
 
 **Sample paper.** A sample is bundled — just click **Load the sample paper** in the app (no setup). It cites *real* papers (so resolution actually resolves) and includes one deliberately weak citation for the claim‑audit to catch. To regenerate it you only need Python + `pip install fpdf2`, then `python tools/make_sample_paper.py`.
 
-**Corporate networks.** The `dev`/`start` scripts point `NODE_EXTRA_CA_CERTS` at the system CA bundle so Node trusts a TLS‑inspecting proxy; without it, scholarly‑API calls fail with `UNABLE_TO_GET_ISSUER_CERT_LOCALLY` (curl works, Node doesn't). It's a no‑op where the file is absent.
+**Corporate networks (optional).** Only if you're behind a TLS‑inspecting proxy and scholarly‑API calls fail with `UNABLE_TO_GET_ISSUER_CERT_LOCALLY` (curl works, Node doesn't), point Node at your system CA bundle:
+```bash
+NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt npm run dev
+```
+On a normal network this isn't needed (Node trusts public CAs by default).
 
 ---
 
