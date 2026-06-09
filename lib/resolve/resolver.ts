@@ -1,30 +1,79 @@
 // The layered resolver — the moment of truth (docs/03 §6).
-// Turn a parsed reference string into a real canonical record, or abstain.
-// Identifier-first → title-match + field validation → cross-source agreement →
-// thresholded accept, else low_confidence / unresolved. Never the wrong paper.
+// Identifier-first -> title-targeted search across two sources -> field-validated
+// scoring (Jaccard + coverage + year + author) -> cross-source agreement -> accept,
+// else low_confidence / unresolved. It abstains rather than match the wrong paper.
 
 import { Citation } from "@/lib/types";
 import {
   crossrefByDOI,
   crossrefSearch,
+  crossrefTitleSearch,
   openAlexByDOI,
   openAlexSearch,
+  openAlexTitleSearch,
   WorkRecord,
 } from "@/lib/literature/client";
-import { extractDOI, extractYear, firstAuthorSurname, tokenOverlap } from "@/lib/util/text";
+import { extractDOI, extractYear, firstAuthorSurname, jaccard, tokenOverlap, tokenSet } from "@/lib/util/text";
 
-const ACCEPT_COVERAGE = 0.85; // candidate title tokens present in the reference string
-const LOW_COVERAGE = 0.6;
+const ACCEPT_JACCARD = 0.6; // title token Jaccard for a confident match
+const LOW_JACCARD = 0.4;
 
 function yearOf(r: WorkRecord): number | undefined {
   return r.csl.issued?.["date-parts"]?.[0]?.[0];
 }
 
-function authorMatch(raw: string, r: WorkRecord): boolean {
-  const ref = firstAuthorSurname(raw);
-  const cand = r.csl.author?.[0]?.family?.toLowerCase();
-  if (!ref || !cand) return false;
-  return cand.includes(ref) || ref.includes(cand);
+// Extract the paper title from a reference string of the common form
+// "Authors. Title. Venue, Year." — robust to initials like "A. N." and "P. J.".
+export function extractTitle(raw: string): string {
+  // Collapse initial-dot-space when the next token is itself an initial ("A. N," -> "A.N,"),
+  // so only real sentence boundaries remain when we split on ". ".
+  const collapsed = raw.replace(/\b([A-Z])\.\s+(?=[A-Z][.,])/g, "$1.");
+  const sentences = collapsed
+    .replace(/^\s*\[\d+\]\s*/, "")
+    .split(/\.\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (sentences.length === 0) return raw.slice(0, 120);
+  // The venue sentence is the last one bearing a year; the title precedes it.
+  let venueIdx = -1;
+  for (let i = sentences.length - 1; i >= 0; i--) {
+    if (/\b(19|20)\d{2}\b/.test(sentences[i])) {
+      venueIdx = i;
+      break;
+    }
+  }
+  let title: string;
+  if (venueIdx >= 1) title = sentences[venueIdx - 1];
+  else if (sentences.length >= 2) title = sentences[sentences.length - 2];
+  else title = sentences[0];
+  return title.replace(/\s+/g, " ").slice(0, 220);
+}
+
+interface Scored {
+  rec: WorkRecord;
+  jac: number;
+  cov: number;
+  yearOk: boolean;
+  score: number;
+}
+
+function pickBest(title: string, refYear: number | undefined, author: string | undefined, hits: WorkRecord[]): Scored | null {
+  const a = tokenSet(title);
+  let best: Scored | null = null;
+  for (const rec of hits) {
+    const ct = rec.csl.title;
+    if (!ct) continue;
+    const jac = jaccard(a, tokenSet(ct));
+    const cov = tokenOverlap(title, ct); // fraction of ref-title tokens present in candidate
+    const cy = yearOf(rec);
+    const yearOk = !refYear || !cy || Math.abs(cy - refYear) <= 1;
+    const aOk = Boolean(author && rec.csl.author?.[0]?.family?.toLowerCase().includes(author));
+    const hasDoi = Boolean(rec.external_ids.DOI);
+    // DOI presence favors the canonical record over title-identical reposts/blogs.
+    const score = 0.5 * jac + 0.4 * cov + (aOk ? 0.06 : 0) + (yearOk ? 0.04 : -0.12) + (hasDoi ? 0.08 : 0);
+    if (!best || score > best.score) best = { rec, jac, cov, yearOk, score };
+  }
+  return best;
 }
 
 function toCitation(
@@ -36,7 +85,7 @@ function toCitation(
   sources: string[]
 ): Citation {
   return {
-    csl: { ...r.csl, abstract: undefined }, // keep the store lean; abstracts fetched on demand
+    csl: { ...r.csl, abstract: undefined },
     raw_string: raw,
     external_ids: r.external_ids,
     provenance: { parser: "fallback", resolved_via, confidence, sources },
@@ -46,7 +95,7 @@ function toCitation(
 
 function unresolved(raw: string): Citation {
   return {
-    csl: { type: "article-journal", title: guessTitle(raw) },
+    csl: { type: "article-journal", title: extractTitle(raw) },
     raw_string: raw,
     external_ids: {},
     provenance: { parser: "fallback", resolved_via: "none", confidence: 0, sources: [] },
@@ -54,22 +103,15 @@ function unresolved(raw: string): Citation {
   };
 }
 
-// Best-effort title guess for display only (never used as a real citation field).
-export function guessTitle(raw: string): string {
-  const cleaned = raw.replace(/^\s*\[\d+\]\s*/, "");
-  // Heuristic: the longest dotted segment that isn't the author list or venue.
-  const segs = cleaned.split(/\.\s+/).map((s) => s.trim());
-  let best = "";
-  for (const s of segs) {
-    if (/^\d/.test(s)) continue;
-    if (s.length > best.length && /[a-z]/.test(s) && s.split(" ").length >= 3) best = s;
-  }
-  return (best || cleaned).slice(0, 200);
+function eqDoi(a?: string, b?: string): boolean {
+  return Boolean(a && b && a.toLowerCase() === b.toLowerCase());
 }
 
 export async function resolveReference(raw: string): Promise<Citation> {
   const doi = extractDOI(raw);
   const refYear = extractYear(raw);
+  const author = firstAuthorSurname(raw);
+  const title = extractTitle(raw);
 
   // 1) Identifier-first (deterministic, highest precision).
   if (doi) {
@@ -81,66 +123,41 @@ export async function resolveReference(raw: string): Promise<Citation> {
     }
   }
 
-  // 2) Title-match across two independent sources.
-  const [crHits, oaHits] = await Promise.all([
-    crossrefSearch(raw, 5),
-    openAlexSearch(stripForSearch(raw), 5),
+  // 2) Title-targeted search across two independent sources (fallback to bibliographic).
+  let [crHits, oaHits] = await Promise.all([
+    crossrefTitleSearch(title, author, 8),
+    openAlexTitleSearch(title, 8),
   ]);
+  if (!crHits.length) crHits = await crossrefSearch(raw, 5);
+  if (!oaHits.length) oaHits = await openAlexSearch(title, 5);
 
-  const crBest = pickBest(raw, refYear, crHits);
-  const oaBest = pickBest(raw, refYear, oaHits);
+  const crBest = pickBest(title, refYear, author, crHits);
+  const oaBest = pickBest(title, refYear, author, oaHits);
 
-  // 3) Cross-source agreement on a DOI → strongest signal.
-  if (
-    crBest &&
-    oaBest &&
-    crBest.rec.external_ids.DOI &&
-    crBest.rec.external_ids.DOI.toLowerCase() === oaBest.rec.external_ids.DOI?.toLowerCase()
-  ) {
-    const conf = Math.min(0.97, 0.8 + (crBest.coverage + oaBest.coverage) / 2 / 5);
-    return toCitation(raw, crBest.rec, "cross_source", conf, "resolved", ["crossref", "openalex"]);
+  // 3) Cross-source agreement on a DOI -> strongest signal.
+  if (crBest && oaBest && crBest.jac >= LOW_JACCARD && eqDoi(crBest.rec.external_ids.DOI, oaBest.rec.external_ids.DOI)) {
+    return toCitation(raw, crBest.rec, "cross_source", 0.96, "resolved", ["crossref", "openalex"]);
   }
 
-  // 4) Single-source accept with field validation.
-  const best = [crBest, oaBest].filter(Boolean).sort((a, b) => b!.coverage - a!.coverage)[0];
-  if (best && best.coverage >= ACCEPT_COVERAGE && best.yearOk) {
-    return toCitation(raw, best.rec, "title_match", 0.8, "resolved", [best.rec.source]);
-  }
-  if (best && best.coverage >= LOW_COVERAGE) {
-    return toCitation(raw, best.rec, "title_match", 0.5, "low_confidence", [best.rec.source]);
+  // 4) Best single-source match, field-validated. Require BOTH a high token Jaccard
+  //    AND high coverage of the reference's title — coverage is what rejects a
+  //    candidate that merely shares a salient word (e.g. a blog post about "BERT").
+  const best = [crBest, oaBest].filter(Boolean).sort((a, b) => b!.score - a!.score)[0];
+  if (best) {
+    // Require a real token Jaccard (not just coverage): a much longer candidate that
+    // merely *embeds* the title (e.g. a blog reposting it) has high coverage but low
+    // Jaccard, and should be flagged, not confidently accepted.
+    const strong = best.jac >= 0.5 && best.cov >= 0.7;
+    if (strong) {
+      const confidence = Math.min(0.96, 0.6 + 0.2 * best.jac + 0.15 * best.cov + (best.yearOk ? 0.05 : 0));
+      const status = best.yearOk ? "resolved" : "low_confidence";
+      return toCitation(raw, best.rec, "title_match", confidence, status, [best.rec.source]);
+    }
+    if (best.jac >= LOW_JACCARD || best.cov >= 0.6) {
+      return toCitation(raw, best.rec, "title_match", 0.5, "low_confidence", [best.rec.source]);
+    }
   }
 
   // 5) Abstain — surfaced, never dropped, never guessed.
   return unresolved(raw);
-}
-
-interface Scored {
-  rec: WorkRecord;
-  coverage: number;
-  yearOk: boolean;
-  authorOk: boolean;
-}
-
-function pickBest(raw: string, refYear: number | undefined, hits: WorkRecord[]): Scored | null {
-  let best: Scored | null = null;
-  for (const rec of hits) {
-    const title = rec.csl.title;
-    if (!title) continue;
-    const coverage = tokenOverlap(title, raw); // fraction of candidate title tokens present in ref
-    const cy = yearOf(rec);
-    const yearOk = !refYear || !cy || Math.abs(cy - refYear) <= 1;
-    const authorOk = authorMatch(raw, rec);
-    const adj = coverage + (authorOk ? 0.05 : 0) + (yearOk ? 0.02 : -0.2);
-    if (!best || adj > best.coverage) best = { rec, coverage, yearOk, authorOk };
-  }
-  return best;
-}
-
-// Trim "[1]" and trailing venue noise to give OpenAlex search a cleaner query.
-function stripForSearch(raw: string): string {
-  return raw
-    .replace(/^\s*\[\d+\]\s*/, "")
-    .replace(/\barxiv[^.]*\b/gi, "")
-    .replace(/\bdoi:[^\s]+/gi, "")
-    .slice(0, 350);
 }

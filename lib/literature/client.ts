@@ -83,6 +83,14 @@ export async function openAlexSearch(query: string, perPage = 6): Promise<WorkRe
   return (data?.results || []).map(openAlexToRecord);
 }
 
+export async function openAlexTitleSearch(title: string, perPage = 5): Promise<WorkRecord[]> {
+  const url = `https://api.openalex.org/works?filter=${encodeURIComponent(
+    "title.search:" + title
+  )}&per_page=${perPage}&mailto=${encodeURIComponent(MAILTO)}`;
+  const data = await getJSON(url);
+  return (data?.results || []).map(openAlexToRecord);
+}
+
 export async function openAlexByDOI(doi: string): Promise<WorkRecord | null> {
   const url = `https://api.openalex.org/works/doi:${encodeURIComponent(doi)}?mailto=${encodeURIComponent(MAILTO)}`;
   const data = await getJSON(url);
@@ -129,6 +137,18 @@ export async function crossrefSearch(refOrQuery: string, rows = 5): Promise<Work
     MAILTO
   )}`;
   const data = await getJSON(url);
+  return (data?.message?.items || []).map(crossrefToRecord);
+}
+
+export async function crossrefTitleSearch(title: string, author?: string, rows = 5): Promise<WorkRecord[]> {
+  const params = new URLSearchParams({
+    rows: String(rows),
+    select: "DOI,title,author,issued,container-title,type,URL,score",
+    mailto: MAILTO,
+  });
+  params.set("query.title", title);
+  if (author) params.set("query.author", author);
+  const data = await getJSON(`https://api.crossref.org/works?${params.toString()}`);
   return (data?.message?.items || []).map(crossrefToRecord);
 }
 

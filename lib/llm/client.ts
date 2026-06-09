@@ -17,7 +17,7 @@ export function resolveKey(cfg: LLMConfig): string {
   return key;
 }
 
-async function postJSON(url: string, body: any, headers: Record<string, string>, ms = 90000): Promise<any> {
+async function postJSONOnce(url: string, body: any, headers: Record<string, string>, ms: number): Promise<any> {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), ms);
   try {
@@ -28,10 +28,26 @@ async function postJSON(url: string, body: any, headers: Record<string, string>,
       signal: ctrl.signal,
     });
     const text = await res.text();
-    if (!res.ok) throw new Error(`${res.status}: ${text.slice(0, 400)}`);
+    if (!res.ok) {
+      const err: any = new Error(`${res.status}: ${text.slice(0, 400)}`);
+      err.status = res.status;
+      throw err;
+    }
     return JSON.parse(text);
   } finally {
     clearTimeout(t);
+  }
+}
+
+// Retry once on transient network errors / 429 / 5xx (the corporate proxy occasionally resets).
+async function postJSON(url: string, body: any, headers: Record<string, string>, ms = 90000): Promise<any> {
+  try {
+    return await postJSONOnce(url, body, headers, ms);
+  } catch (e: any) {
+    const transient = e?.status === 429 || (e?.status >= 500 && e?.status < 600) || /fetch failed|network|ECONN|aborted|terminated/i.test(e?.message || "");
+    if (!transient) throw e;
+    await new Promise((r) => setTimeout(r, 800));
+    return postJSONOnce(url, body, headers, ms);
   }
 }
 
@@ -135,11 +151,14 @@ export async function listModels(provider: ProviderId, apiKey?: string): Promise
 export function defaultModel(provider: ProviderId, available: string[]): string {
   if (provider === "gemini") {
     return (
-      available.find((m) => /2\.0-flash$/.test(m)) ||
-      available.find((m) => /flash/.test(m) && !/thinking|exp/.test(m)) ||
+      available.find((m) => /^gemini-2\.5-flash$/.test(m)) ||
+      available.find((m) => /2\.5-flash$/.test(m)) ||
+      available.find((m) => /2\.5-flash/.test(m) && !/lite|thinking|exp/.test(m)) ||
+      available.find((m) => /flash-latest$/.test(m)) ||
+      available.find((m) => /flash/.test(m) && !/1\.5|2\.0|thinking|exp|lite/.test(m)) ||
       available.find((m) => /flash/.test(m)) ||
       available[0] ||
-      "gemini-2.0-flash"
+      "gemini-2.5-flash"
     );
   }
   return (
