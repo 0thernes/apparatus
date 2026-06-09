@@ -198,6 +198,18 @@ function isEquationLine(l: string): boolean {
   return mathSym + digits >= 6 && wordRatio < 0.35;
 }
 
+// Heuristic: a table row / chart-legend line (extracted as garbled numeric cells).
+// We can't reconstruct tables from a text layer, so collapse to a "[table]" placeholder
+// rather than smear numbers across the prose.
+function isTabularLine(l: string): boolean {
+  const t = l.trim();
+  const tokens = t.split(/\s+/).filter(Boolean);
+  if (tokens.length < 4) return false;
+  const realWords = (t.match(/\b[A-Za-z]{4,}\b/g) || []).length;
+  const numbery = tokens.filter((tok) => /^[-+(]?\d|\d%|\d\.\d|^\(?\d/.test(tok)).length;
+  return numbery >= 3 && realWords <= 2;
+}
+
 function splitDocument(lines: string[]): {
   title: string;
   authorsLine: string;
@@ -250,7 +262,8 @@ function splitDocument(lines: string[]): {
     if (inRefs) {
       referencesRaw += lines[i] + "\n";
     } else if (cur) {
-      cur.body += (isEquationLine(lines[i]) ? "[equation]" : lines[i]) + "\n";
+      const ln = isEquationLine(lines[i]) ? "[equation]" : isTabularLine(lines[i]) ? "[table]" : lines[i];
+      cur.body += ln + "\n";
     }
   }
 
@@ -266,6 +279,7 @@ function paragraphs(body: string): string[] {
         .replace(/\s*\n\s*/g, " ")
         .replace(/\s+/g, " ")
         .replace(/(\[equation\]\s*){2,}/g, "[equation] ") // collapse consecutive equation lines
+        .replace(/(\[table\]\s*){2,}/g, "[table] ") // collapse consecutive table rows
         .trim()
     )
     .filter(Boolean);

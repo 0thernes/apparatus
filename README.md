@@ -247,6 +247,7 @@ The end‑to‑end workflow runs on a real paper: **upload → parse → resolve
 - **Resolution in fallback mode** can match a title‑identical repost (the sample's `[2]` resolves to a blog reposting the BERT title); it's flagged, and **GROBID's consolidated DOIs fix it** (BERT → canonical `10.18653/v1/N19-1423`, confirmed by fixture).
 - **Full‑text verification needs an open‑access PDF;** otherwise it falls back to the abstract (confidence capped). SOTA scientific NLI tops ~0.72 F1, so verdicts always surface confidence and can abstain.
 - **Resolution speed** depends on the free APIs' rate limits (no key needed, but heavy use throttles); add a Semantic Scholar key to raise them.
+- **Figures, tables, and charts are not reproduced.** Apparatus reconstructs *text + citations*; PDFs store figures/tables as images/positioned cells that a text layer can't rebuild, so equations and table rows become `[equation]`/`[table]` placeholders and images are omitted. The export is a text+bibliography skeleton (it never modifies your original) — re‑insert graphics, or apply the text/citation changes to your source. Faithful figure/table extraction is GROBID/vision‑parser work.
 - **citeproc** ships IEEE/APA/Vancouver `.csl` styles (more are a one‑line add). LaTeX export returns `.tex` (a PDF compile step is future work).
 - **Full SSRF gauntlet + Dual‑LLM quarantine are designed** ([docs/06](docs/06-security.md)); implemented today are the hidden‑text scan and https‑only, size/time‑capped OA fetching. No persistence (single session).
 
