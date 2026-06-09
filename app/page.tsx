@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ChangeSet, Finding, ParsedDocument, ProviderId } from "@/lib/types";
-import { apiEdit, apiExport, apiModels, apiParse, apiReview } from "@/lib/client/api";
+import { apiBibliography, apiEdit, apiExport, apiModels, apiParse, apiReview } from "@/lib/client/api";
 import { applyOps } from "@/lib/doc/document";
 import { UploadZone } from "@/components/UploadZone";
 import { CitationsPanel } from "@/components/CitationsPanel";
@@ -30,6 +30,7 @@ export default function Home() {
   const [changeset, setChangeset] = useState<ChangeSet | null>(null);
   const [log, setLog] = useState<LogEntry[]>([]);
   const [selectedCiteId, setSelectedCiteId] = useState<string | null>(null);
+  const [refs, setRefs] = useState<{ id: string; number?: number; text: string }[]>([]);
   const [exporting, setExporting] = useState(false);
   const [showBanner, setShowBanner] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -46,6 +47,12 @@ export default function Home() {
   useEffect(() => {
     localStorage.setItem("apparatus.cfg", JSON.stringify({ provider, model, apiKey }));
   }, [provider, model, apiKey]);
+
+  // Re-render the citeproc bibliography whenever the document changes.
+  useEffect(() => {
+    if (!doc) { setRefs([]); return; }
+    apiBibliography(doc).then((r) => setRefs(r.entries)).catch(() => setRefs([]));
+  }, [doc]);
 
   // Load models on provider change (and debounced on key change).
   const loadModels = useCallback(
@@ -235,6 +242,7 @@ export default function Home() {
             selectedCiteId={selectedCiteId}
             onSelectCite={setSelectedCiteId}
             onUseFinding={onUseFinding}
+            formattedRefs={refs}
           />
         </main>
         <aside className="border-l border-line min-h-0">

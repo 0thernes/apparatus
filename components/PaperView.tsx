@@ -13,6 +13,7 @@ export function PaperView({
   selectedCiteId,
   onSelectCite,
   onUseFinding,
+  formattedRefs,
 }: {
   doc: ParsedDocument;
   findings: Finding[];
@@ -20,6 +21,7 @@ export function PaperView({
   selectedCiteId: string | null;
   onSelectCite: (id: string) => void;
   onUseFinding: (f: Finding) => void;
+  formattedRefs: { id: string; number?: number; text: string }[];
 }) {
   const diffByBlock = new Map((changeset?.diffs || []).map((d) => [d.blockId, d]));
   const byBlock = new Map<string, Finding[]>();
@@ -75,6 +77,23 @@ export function PaperView({
             ))}
           </section>
         ))}
+
+        {formattedRefs.length > 0 && (
+          <section id="references" className="scroll-mt-4">
+            <h2>References</h2>
+            <div className="text-[12.5px] leading-relaxed font-sans text-ink-soft space-y-1.5">
+              {formattedRefs.map((e) => (
+                <p key={e.id} className="mb-0 pl-7 -indent-7">
+                  {doc.meta.detected_style === "apa" ? "" : <span className="text-ink-faint mr-1">[{e.number}]</span>}
+                  {e.text}
+                </p>
+              ))}
+            </div>
+            <p className="mt-3 text-[11px] text-ink-faint font-sans">
+              Rendered by citeproc from CSL‑JSON in {doc.meta.detected_style.toUpperCase()} style — the same model that exports to LaTeX.
+            </p>
+          </section>
+        )}
       </article>
     </div>
   );

@@ -3,8 +3,7 @@
 // are typed objects (not strings), the round trip cannot lose or mangle a reference.
 
 import { Block, ParsedDocument } from "@/lib/types";
-import { citationsInOrder, blockText } from "@/lib/doc/document";
-import { renderBibEntry } from "@/lib/citation/csl";
+import { formatBibliography } from "@/lib/citation/citeproc";
 
 function esc(s: string): string {
   return s
@@ -29,7 +28,9 @@ function blockToLatex(block: Block, doc: ParsedDocument): string {
 
 export function docToLatex(doc: ParsedDocument): string {
   const style = doc.meta.detected_style;
-  const ordered = citationsInOrder(doc);
+  const ordered = Object.entries(doc.citations)
+    .map(([id, c]) => ({ id, c }))
+    .sort((a, b) => (a.c.number ?? 1e9) - (b.c.number ?? 1e9));
 
   const head = [
     "\\documentclass[11pt]{article}",
@@ -60,11 +61,10 @@ export function docToLatex(doc: ParsedDocument): string {
 
   const bib: string[] = [];
   if (ordered.length) {
+    const entries = formatBibliography(ordered, style); // citeproc-rendered in the detected style
     bib.push(`\\begin{thebibliography}{${ordered.length}}`);
-    for (const c of ordered) {
-      // Use the rendered entry text, but strip the leading "[n]" since \bibitem adds it.
-      const entry = renderBibEntry(c, style).replace(/^\[\d+\]\s*/, "");
-      bib.push(`\\bibitem{${citeKey(c, doc)}} ${esc(entry)}`);
+    for (const e of entries) {
+      bib.push(`\\bibitem{${e.id}} ${esc(e.text)}`);
     }
     bib.push("\\end{thebibliography}");
   }

@@ -46,6 +46,23 @@ export async function apiEdit(doc: ParsedDocument, command: string, cfg: LLMConf
   return (await jsonOrThrow(res)).changeset;
 }
 
+export interface FormattedEntry {
+  id: string;
+  number?: number;
+  text: string;
+}
+
+export async function apiBibliography(
+  doc: ParsedDocument
+): Promise<{ style: string; entries: FormattedEntry[] }> {
+  const res = await fetch("/api/bibliography", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ doc }),
+  });
+  return jsonOrThrow(res);
+}
+
 export async function apiExport(doc: ParsedDocument): Promise<{ tex: string; filename: string }> {
   const res = await fetch("/api/export", {
     method: "POST",
