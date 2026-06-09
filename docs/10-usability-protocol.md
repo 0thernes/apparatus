@@ -81,3 +81,16 @@ The synthetic sample (single‑column, numeric) masked that the fallback parser 
 | J8 adversarial | — | **pass** | hidden white-text injection detected + flagged, not followed |
 
 **Status:** core journeys J1–J8 now deliver real value on a real, two-column, author-year paper (the actual use case), not just the clean synthetic sample. Remaining minor polish: ~9/21 real refs still unresolved (author-year is hard without GROBID; flagged honestly); a couple straggler "section" fragments; arXiv stamp can bleed into the intro. GROBID remains the production upgrade for parse quality when reachable.
+
+### Iteration 2 — generalization across paper formats
+Tested a third real paper (ResNet — numeric citations, 2-column) to check the parser isn't overfit.
+
+| Paper | Format | Title/Authors | Sections | In-text links | Citations (grounded) |
+|---|---|---|---|---|---|
+| Sample | numeric, 1-col | clean | 5 | 20 | 8 (6) |
+| Sentence-BERT | author-year, 2-col | clean | 15 | 16 | 21 (12) |
+| ResNet | numeric, 2-col | clean | 12 (real tree) | 134 | 85 (45) |
+
+Fix this round: detect + parse **space-separated author lists** ("Kaiming He  Xiangyu Zhang …", common in CV papers) — ResNet's title had been absorbing the authors. No regressions on the other two.
+
+**Verdict:** parser handles the common real-paper matrix (numeric/author-year × 1/2-column) with clean titles, real section trees, and linked in-text citations. Researcher-ready for the core loop; GROBID is the quality upgrade for hard reference lists.

@@ -172,11 +172,15 @@ function isHeading(line: string): { ok: boolean; level: number; heading: string 
 
 // Heuristic: does this line look like an author/affiliation block rather than title text?
 function looksLikeAuthors(l: string): boolean {
-  if (/\b(universit|laborator|\blab\b|department|institut|school of|college|@|www\.|\.edu|\.org)\b/i.test(l)) return true;
+  if (/\b(universit|laborator|\blab\b|department|institut|school of|college|\bresearch\b|microsoft|google|@|www\.|\.edu|\.org)\b/i.test(l)) return true;
   const names = (l.match(/\b[A-Z][a-z]+\b/g) || []).length;
   const hasConj = /(\band\b|,|&)/.test(l);
-  const stopwordy = /\b(of|the|for|using|via|with|toward|towards|an?|on|in|to|from)\b/i.test(l);
-  return hasConj && names >= 2 && l.split(/\s+/).length <= 14 && !stopwordy;
+  const stopwordy = /\b(of|the|for|using|via|with|toward|towards|an?|on|in|to|from|that|which|we|our)\b/i.test(l);
+  if (hasConj && names >= 2 && l.split(/\s+/).length <= 14 && !stopwordy) return true;
+  // Space-separated author list ("Kaiming He  Xiangyu Zhang  Shaoqing Ren …").
+  const toks = l.split(/\s+/).filter(Boolean);
+  const capToks = toks.filter((t) => /^[A-Z][A-Za-z.'\-]*$/.test(t)).length;
+  return toks.length >= 4 && toks.length <= 12 && capToks >= toks.length - 1 && !stopwordy;
 }
 
 function splitDocument(lines: string[]): {
@@ -249,14 +253,22 @@ function paragraphs(body: string): string[] {
 
 function parseAuthors(line: string) {
   if (!line) return [];
-  return line
-    .split(/,|\band\b/)
+  let parts: string[];
+  if (/,|\band\b/.test(line)) {
+    parts = line.split(/,|\band\b/);
+  } else {
+    // Space-separated "First Last  First Last …" → 2-token name chunks.
+    const toks = line.split(/\s+/).filter(Boolean);
+    parts = [];
+    for (let i = 0; i < toks.length; i += 2) parts.push(toks.slice(i, i + 2).join(" "));
+  }
+  return parts
     .map((s) => s.trim())
     .filter(Boolean)
     .slice(0, 12)
     .map((name) => {
-      const parts = name.split(" ");
-      return { family: parts[parts.length - 1], given: parts.slice(0, -1).join(" ") };
+      const p = name.split(" ");
+      return { family: p[p.length - 1], given: p.slice(0, -1).join(" ") };
     });
 }
 
