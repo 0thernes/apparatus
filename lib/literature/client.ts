@@ -64,7 +64,9 @@ function openAlexToRecord(w: any): WorkRecord {
       "container-title":
         w.primary_location?.source?.display_name || w.host_venue?.display_name,
       DOI: doi,
-      URL: w.primary_location?.landing_page_url || (doi ? `https://doi.org/${doi}` : w.id),
+      // Prefer stable identifiers (DOI, then the OpenAlex record page) over a
+      // landing-page URL that can rot (dead CiteSeerX links, flaky repos).
+      URL: doi ? `https://doi.org/${doi}` : w.id || w.primary_location?.landing_page_url,
     },
     external_ids: {
       openalex: w.id ? String(w.id).replace("https://openalex.org/", "") : undefined,
