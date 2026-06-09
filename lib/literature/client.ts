@@ -8,6 +8,7 @@ export interface WorkRecord {
   csl: CSLItem;
   external_ids: ExternalIds;
   abstract?: string;
+  oa_pdf_url?: string; // open-access full-text PDF, when available
   score?: number;
   source: "openalex" | "crossref" | "s2";
 }
@@ -71,6 +72,7 @@ function openAlexToRecord(w: any): WorkRecord {
       pmid: w.ids?.pmid ? String(w.ids.pmid).replace(/.*\//, "") : undefined,
     },
     abstract: reconstructAbstract(w.abstract_inverted_index),
+    oa_pdf_url: w.best_oa_location?.pdf_url || w.primary_location?.pdf_url || w.open_access?.oa_url || undefined,
     source: "openalex",
   };
 }
@@ -186,11 +188,12 @@ function s2ToRecord(p: any): WorkRecord {
       pmid: p.externalIds?.PubMed,
     },
     abstract: p.abstract || undefined,
+    oa_pdf_url: p.openAccessPdf?.url || undefined,
     source: "s2",
   };
 }
 
-const S2_FIELDS = "title,abstract,year,authors,venue,url,externalIds";
+const S2_FIELDS = "title,abstract,year,authors,venue,url,externalIds,openAccessPdf";
 
 export async function s2Search(query: string, limit = 6): Promise<WorkRecord[]> {
   const url = `https://api.semanticscholar.org/graph/v1/paper/search?query=${encodeURIComponent(

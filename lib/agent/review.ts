@@ -12,7 +12,41 @@ import {
 import { llmJSON } from "@/lib/llm/client";
 import { blockText, citationsInOrder } from "@/lib/doc/document";
 import { renderInText } from "@/lib/citation/csl";
-import { normalizeTitle, truncate, uid } from "@/lib/util/text";
+import { extractPlainText } from "@/lib/pdf/extract";
+import { normalizeTitle, tokenSet, truncate, uid } from "@/lib/util/text";
+
+// Fetch an open-access PDF (https-only, size/time-capped) and extract its text.
+async function fetchPdfTextSafe(url: string): Promise<string | null> {
+  try {
+    if (!/^https:\/\//i.test(url)) return null; // https only (SSRF guard; full gauntlet per docs/06)
+    const res = await fetch(url, { signal: AbortSignal.timeout(15000), headers: { "User-Agent": "Apparatus (research assistant)" } });
+    if (!res.ok) return null;
+    const ct = res.headers.get("content-type") || "";
+    if (!/pdf/i.test(ct) && !/\.pdf($|\?)/i.test(url)) return null;
+    const len = parseInt(res.headers.get("content-length") || "0", 10);
+    if (len && len > 15 * 1024 * 1024) return null;
+    const buf = await res.arrayBuffer();
+    if (buf.byteLength > 20 * 1024 * 1024) return null;
+    return await extractPlainText(buf, 50000);
+  } catch {
+    return null;
+  }
+}
+
+// Select the passages of a full text most relevant to a claim (token overlap).
+async function fullTextPassages(url: string, claim: string, k = 2): Promise<string> {
+  const text = await fetchPdfTextSafe(url);
+  if (!text || text.length < 400) return "";
+  const claimTokens = tokenSet(claim);
+  const W = 900, S = 600;
+  const windows: string[] = [];
+  for (let i = 0; i < text.length && windows.length < 120; i += S) windows.push(text.slice(i, i + W));
+  const scored = windows
+    .map((w) => { const wt = tokenSet(w); let s = 0; for (const t of claimTokens) if (wt.has(t)) s++; return { w, s }; })
+    .sort((a, b) => b.s - a.s);
+  const top = scored.slice(0, k).filter((x) => x.s >= 2).map((x) => x.w);
+  return top.length ? top.join(" […] ") : "";
+}
 
 export interface ReviewResult {
   findings: Finding[];
@@ -107,19 +141,26 @@ export async function peerReview(doc: ParsedDocument, cfg: LLMConfig): Promise<R
   log.push(`Searching for missing work on: ${topics.join(" · ")}`);
 
   const pool: WorkRecord[] = [];
-  // Real semantic seed: recommendations from a paper the author already cites.
+  // Real semantic seed (recommendations from a cited paper) + topic searches, all in parallel.
   const seedDoi = citationsInOrder(doc).find((c) => c.external_ids.DOI)?.external_ids.DOI;
+  const tasks: Promise<WorkRecord[]>[] = [];
   if (seedDoi) {
-    const recs = await s2RecommendForPaper(seedDoi, 10);
-    recs.forEach((r) => ((r as any)._method = "recommendation"));
-    pool.push(...recs);
-    if (recs.length) log.push(`Semantic Scholar recommended ${recs.length} related papers from your bibliography.`);
+    tasks.push(
+      s2RecommendForPaper(seedDoi, 10).then((rs) => {
+        rs.forEach((r) => ((r as any)._method = "recommendation"));
+        return rs;
+      })
+    );
   }
   for (const topic of topics.slice(0, 3)) {
-    const [oa, s2] = await Promise.all([openAlexSearch(topic, 5), s2Search(topic, 4)]);
-    [...oa, ...s2].forEach((r) => ((r as any)._method = (r as any)._method || "keyword"));
-    pool.push(...oa, ...s2);
+    tasks.push(openAlexSearch(topic, 5), s2Search(topic, 4));
   }
+  const batches = await Promise.all(tasks);
+  batches.forEach((rs) => {
+    rs.forEach((r) => ((r as any)._method = (r as any)._method || "keyword"));
+    pool.push(...rs);
+  });
+  if (seedDoi && batches[0]?.length) log.push(`Semantic Scholar recommended ${batches[0].length} related papers from your bibliography.`);
 
   const candidates = dedupeRecords(pool).filter((r) => !isAlreadyCited(r, cited)).slice(0, 12);
   log.push(`${candidates.length} candidate papers not already cited.`);
@@ -165,49 +206,65 @@ export async function peerReview(doc: ParsedDocument, cfg: LLMConfig): Promise<R
     log.push(`Auditing the first ${auditTargets.length} of ${uniqueCited.length} citations (slice limit).`);
   }
 
-  const items: { i: number; citeId: string; claim: string; title: string; abstract: string; sectionId: string; blockId: string; cit: Citation; ev: Evidence }[] = [];
-  for (let i = 0; i < auditTargets.length; i++) {
-    const c = auditTargets[i];
-    const citeId = Object.keys(doc.citations).find((k) => doc.citations[k] === c)!;
-    const claim = claimForCite(doc, citeId);
-    if (!claim) continue;
-    const fetched = await fetchAbstractFor(c.external_ids);
-    const abstract = fetched?.abstract || "";
-    const ev: Evidence = {
-      source_id: c.external_ids.DOI || c.external_ids.openalex || c.external_ids.s2_corpusId || c.csl.title || "",
-      title: c.csl.title || c.raw_string,
-      url: c.csl.URL || (c.external_ids.DOI ? `https://doi.org/${c.external_ids.DOI}` : "#"),
-      year: c.csl.issued?.["date-parts"]?.[0]?.[0],
-      authors: (c.csl.author || []).map((a) => a.family).slice(0, 3).join(", "),
-      abstract_snippet: abstract ? truncate(abstract, 280) : undefined,
-      method: "cited_lookup",
-      verified: abstract ? "abstract_only" : "metadata_only",
-    };
-    if (!abstract) {
+  type AuditItem = { i: number; claim: string; title: string; sourceText: string; verified: Evidence["verified"]; sectionId: string; blockId: string; ev: Evidence };
+  // Fetch abstracts + full text for all audited citations in parallel.
+  const prepared = await Promise.all(
+    auditTargets.map(async (c) => {
+      const citeId = Object.keys(doc.citations).find((k) => doc.citations[k] === c)!;
+      const claim = claimForCite(doc, citeId);
+      if (!claim) return null;
+      const fetched = await fetchAbstractFor(c.external_ids);
+      let sourceText = fetched?.abstract || "";
+      let verified: Evidence["verified"] = sourceText ? "abstract_only" : "metadata_only";
+      if (fetched?.oa_pdf_url) {
+        const passages = await fullTextPassages(fetched.oa_pdf_url, claim.text);
+        if (passages) {
+          sourceText = passages;
+          verified = "full_text";
+        }
+      }
+      const ev: Evidence = {
+        source_id: c.external_ids.DOI || c.external_ids.openalex || c.external_ids.s2_corpusId || c.csl.title || "",
+        title: c.csl.title || c.raw_string,
+        url: c.csl.URL || (c.external_ids.DOI ? `https://doi.org/${c.external_ids.DOI}` : "#"),
+        year: c.csl.issued?.["date-parts"]?.[0]?.[0],
+        authors: (c.csl.author || []).map((a) => a.family).slice(0, 3).join(", "),
+        abstract_snippet: sourceText ? truncate(sourceText, 280) : undefined,
+        method: "cited_lookup",
+        verified,
+      };
+      return { claim, sourceText, verified, ev, title: c.csl.title || c.raw_string };
+    })
+  );
+
+  const items: AuditItem[] = [];
+  for (const a of prepared) {
+    if (!a) continue;
+    if (!a.sourceText) {
       findings.push({
         id: uid("f"),
         type: "weak_support",
         severity: "info",
-        sectionId: claim.sectionId,
-        anchor: { blockId: claim.blockId },
-        claim_text: claim.text,
-        evidence: ev,
-        suggestion: `Could not retrieve an abstract for "${truncate(c.csl.title || c.raw_string, 80)}", so support is unverified. Check this citation manually.`,
+        sectionId: a.claim.sectionId,
+        anchor: { blockId: a.claim.blockId },
+        claim_text: a.claim.text,
+        evidence: a.ev,
+        suggestion: `Couldn't retrieve the source text for "${truncate(a.title, 80)}", so support is unverified — check this citation manually.`,
         confidence: 0.3,
       });
       continue;
     }
-    items.push({ i: items.length, citeId, claim: claim.text, title: c.csl.title || c.raw_string, abstract, sectionId: claim.sectionId, blockId: claim.blockId, cit: c, ev });
+    items.push({ i: items.length, claim: a.claim.text, title: a.title, sourceText: a.sourceText, verified: a.verified, sectionId: a.claim.sectionId, blockId: a.claim.blockId, ev: a.ev });
   }
 
   if (items.length) {
     try {
       const payload = items
-        .map((it) => `[${it.i}] CLAIM: ${it.claim}\nCITED SOURCE: ${it.title}\nSOURCE ABSTRACT: ${truncate(it.abstract, 600)}`)
+        .map((it) => `[${it.i}] CLAIM: ${it.claim}\nCITED SOURCE: ${it.title}\nSOURCE TEXT (${it.verified}): ${truncate(it.sourceText, 800)}`)
         .join("\n\n");
       const res = await llmJSON<{ verdicts: { i: number; label: string; confidence: number; rationale_span: string }[] }>(
         cfg,
-        "You verify whether a cited source supports the claim it is attached to, using ONLY the provided abstract. Labels: SUPPORTED, PARTIALLY_SUPPORTED, UNSUPPORTED, UNCERTAIN. If the abstract lacks the detail to judge, use UNCERTAIN — do not guess. Give a short rationale_span quoting the abstract. Return JSON {\"verdicts\":[{\"i\":number,\"label\":string,\"confidence\":number,\"rationale_span\":string}]}.",
+        "You verify whether a cited source supports the claim it is attached to, using ONLY the provided source text (full-text passages or an abstract). Labels: SUPPORTED, PARTIALLY_SUPPORTED, UNSUPPORTED, UNCERTAIN. If the text lacks the detail to judge, use UNCERTAIN — do not guess. Give a short rationale_span quoting the source. Return JSON {\"verdicts\":[{\"i\":number,\"label\":string,\"confidence\":number,\"rationale_span\":string}]}.",
         payload
       );
       for (const v of res.verdicts || []) {
@@ -215,6 +272,7 @@ export async function peerReview(doc: ParsedDocument, cfg: LLMConfig): Promise<R
         if (!it) continue;
         if (v.label === "SUPPORTED") continue; // no finding needed
         const type = v.label === "UNSUPPORTED" ? "unsupported_claim" : "weak_support";
+        const basis = it.verified === "full_text" ? "Based on full text." : "Based on abstract only.";
         findings.push({
           id: uid("f"),
           type,
@@ -225,12 +283,13 @@ export async function peerReview(doc: ParsedDocument, cfg: LLMConfig): Promise<R
           evidence: { ...it.ev, rationale_span: v.rationale_span },
           suggestion:
             v.label === "UNSUPPORTED"
-              ? `The cited source's abstract does not appear to support this claim. Reconsider the citation or soften the claim. (Based on abstract only.)`
-              : `The cited source only partially supports this claim. Consider adding support or qualifying it. (Based on abstract only.)`,
-          confidence: Math.min(0.7, v.confidence || 0.5), // capped: abstract-only
+              ? `The cited source does not appear to support this claim. Reconsider the citation or soften the claim. (${basis})`
+              : `The cited source only partially supports this claim. Consider adding support or qualifying it. (${basis})`,
+          confidence: Math.min(it.verified === "full_text" ? 0.85 : 0.7, v.confidence || 0.5),
         });
       }
-      log.push(`Audited ${items.length} citations against their sources' abstracts.`);
+      const ftCount = items.filter((x) => x.verified === "full_text").length;
+      log.push(`Audited ${items.length} citations against their sources (${ftCount} via full text, ${items.length - ftCount} via abstract).`);
     } catch (e: any) {
       log.push(`Claim audit failed (${e.message}).`);
     }
