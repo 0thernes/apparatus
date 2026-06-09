@@ -168,6 +168,8 @@ function parseBody(teiXml: string, refMap: Record<string, string>, citations: Ci
 }
 
 function tokenizeParagraph(inner: string, refMap: Record<string, string>, citations: CitationStore, sectionId: string, blockId: string, uses: InTextUse[]): InlineToken[] {
+  // GROBID isolates math in <formula> elements — collapse to a clean placeholder.
+  inner = inner.replace(/<formula\b[^>]*>[\s\S]*?<\/formula>/gi, " [equation] ");
   const tokens: InlineToken[] = [];
   const refRe = /<ref\b[^>]*\btype="bibr"[^>]*>([\s\S]*?)<\/ref>/g;
   let last = 0;
