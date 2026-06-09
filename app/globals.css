@@ -1,0 +1,112 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: light;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  @apply bg-chrome text-ink font-sans antialiased;
+  font-feature-settings: "kern", "liga", "calt";
+}
+
+/* Thin, unobtrusive scrollbars for the workbench panes */
+.scroll-thin {
+  scrollbar-width: thin;
+  scrollbar-color: #d6d3ca transparent;
+}
+.scroll-thin::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+.scroll-thin::-webkit-scrollbar-thumb {
+  background: #d6d3ca;
+  border-radius: 9px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+@layer components {
+  /* The manuscript surface */
+  .manuscript {
+    @apply font-serif text-[15px] leading-[1.75] text-ink;
+  }
+  .manuscript h2 {
+    @apply font-sans text-[13px] font-semibold uppercase tracking-wide text-ink-soft mt-7 mb-2;
+  }
+  .manuscript p {
+    @apply mb-4;
+  }
+
+  /* In-text citation chip */
+  .chip {
+    @apply inline-flex items-center rounded-[4px] px-1 py-0 text-[0.82em] font-sans font-medium
+           align-baseline cursor-pointer transition-colors;
+  }
+  .chip-ok {
+    @apply bg-accent-soft text-accent-ink hover:bg-accent hover:text-white;
+  }
+  .chip-warn {
+    @apply bg-warn-soft text-warn hover:bg-warn hover:text-white;
+  }
+  .chip-miss {
+    @apply bg-miss-soft text-miss line-through;
+  }
+
+  /* Status dot for the citations panel */
+  .dot {
+    @apply inline-block h-2 w-2 rounded-full shrink-0;
+  }
+
+  .badge {
+    @apply inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium;
+  }
+
+  .btn {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg px-3 py-2 text-sm font-medium
+           transition-colors disabled:opacity-50 disabled:cursor-not-allowed;
+  }
+  .btn-primary {
+    @apply btn bg-accent text-white hover:bg-accent-ink;
+  }
+  .btn-ghost {
+    @apply btn border border-line bg-panel text-ink-soft hover:bg-chrome;
+  }
+
+  .card {
+    @apply rounded-xl border border-line bg-panel shadow-panel;
+  }
+
+  .ins {
+    @apply bg-ok-soft text-ok rounded px-0.5 decoration-clone;
+  }
+  .del {
+    @apply bg-danger-soft text-danger line-through rounded px-0.5 decoration-clone;
+  }
+}
+
+/* Subtle shimmer placeholder for loading states */
+.shimmer {
+  position: relative;
+  overflow: hidden;
+  background: #ecebe6;
+}
+.shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.6), transparent);
+  animation: shimmer 1.4s infinite;
+}
+@keyframes shimmer {
+  100% {
+    transform: translateX(100%);
+  }
+}
