@@ -203,6 +203,16 @@ export async function s2Search(query: string, limit = 6): Promise<WorkRecord[]> 
   return (data?.data || []).map(s2ToRecord);
 }
 
+// Best single title match — clean canonical records for well-known papers
+// (e.g. avoids predatory 2025 re-posts that pollute Crossref/OpenAlex title search).
+export async function s2TitleMatch(title: string): Promise<WorkRecord[]> {
+  const url = `https://api.semanticscholar.org/graph/v1/paper/search/match?query=${encodeURIComponent(
+    title
+  )}&fields=${S2_FIELDS}`;
+  const data = await getJSON(url, { headers: s2Headers() });
+  return (data?.data || []).map(s2ToRecord);
+}
+
 // Recommendations seeded by a paper the author already cites (real semantic similarity).
 export async function s2RecommendForPaper(
   doiOrId: string,
@@ -227,6 +237,16 @@ export async function fetchAbstractFor(ids: ExternalIds): Promise<WorkRecord | n
     if (data?.title) return s2ToRecord(data);
     const oa = await openAlexByDOI(ids.DOI);
     if (oa?.abstract) return oa;
+  }
+  if (ids.s2_corpusId) {
+    const url = `https://api.semanticscholar.org/graph/v1/paper/${encodeURIComponent(ids.s2_corpusId)}?fields=${S2_FIELDS}`;
+    const data = await getJSON(url, { headers: s2Headers() });
+    if (data?.title) return s2ToRecord(data);
+  }
+  if (ids.arxiv) {
+    const url = `https://api.semanticscholar.org/graph/v1/paper/ARXIV:${encodeURIComponent(ids.arxiv)}?fields=${S2_FIELDS}`;
+    const data = await getJSON(url, { headers: s2Headers() });
+    if (data?.title) return s2ToRecord(data);
   }
   if (ids.openalex) {
     const url = `https://api.openalex.org/works/${ids.openalex}?mailto=${encodeURIComponent(MAILTO)}`;

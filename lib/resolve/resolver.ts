@@ -11,6 +11,7 @@ import {
   openAlexByDOI,
   openAlexSearch,
   openAlexTitleSearch,
+  s2TitleMatch,
   WorkRecord,
 } from "@/lib/literature/client";
 import { extractDOI, extractYear, firstAuthorSurname, jaccard, tokenOverlap, tokenSet } from "@/lib/util/text";
@@ -69,8 +70,10 @@ function pickBest(title: string, refYear: number | undefined, author: string | u
     const yearOk = !refYear || !cy || Math.abs(cy - refYear) <= 1;
     const aOk = Boolean(author && rec.csl.author?.[0]?.family?.toLowerCase().includes(author));
     const hasDoi = Boolean(rec.external_ids.DOI);
-    // DOI presence favors the canonical record over title-identical reposts/blogs.
-    const score = 0.5 * jac + 0.4 * cov + (aOk ? 0.06 : 0) + (yearOk ? 0.04 : -0.12) + (hasDoi ? 0.08 : 0);
+    // DOI presence favors the canonical record; a large year mismatch is heavily
+    // penalized — it almost always means a predatory re-post / wrong record
+    // (e.g. a 2025 "posted-content" copy of a paper the reference dates to 2017).
+    const score = 0.5 * jac + 0.4 * cov + (aOk ? 0.06 : 0) + (yearOk ? 0.05 : -0.5) + (hasDoi ? 0.08 : 0);
     if (!best || score > best.score) best = { rec, jac, cov, yearOk, score };
   }
   return best;
@@ -88,6 +91,8 @@ function toCitation(
     csl: { ...r.csl, abstract: undefined },
     raw_string: raw,
     external_ids: r.external_ids,
+    abstract: r.abstract,
+    oa_pdf_url: r.oa_pdf_url,
     provenance: { parser: "fallback", resolved_via, confidence, sources },
     status,
   };
@@ -123,7 +128,7 @@ export async function resolveReference(raw: string): Promise<Citation> {
     }
   }
 
-  // 2) Title-targeted search across two independent sources (fallback to bibliographic).
+  // 2) Title search on Crossref + OpenAlex first (cheaper, far less rate-limited than S2).
   let [crHits, oaHits] = await Promise.all([
     crossrefTitleSearch(title, author, 8),
     openAlexTitleSearch(title, 8),
@@ -134,15 +139,23 @@ export async function resolveReference(raw: string): Promise<Citation> {
   const crBest = pickBest(title, refYear, author, crHits);
   const oaBest = pickBest(title, refYear, author, oaHits);
 
-  // 3) Cross-source agreement on a DOI -> strongest signal.
+  // Cross-source agreement on a DOI -> strongest signal.
   if (crBest && oaBest && crBest.jac >= LOW_JACCARD && eqDoi(crBest.rec.external_ids.DOI, oaBest.rec.external_ids.DOI)) {
     return toCitation(raw, crBest.rec, "cross_source", 0.96, "resolved", ["crossref", "openalex"]);
   }
 
-  // 4) Best single-source match, field-validated. Require BOTH a high token Jaccard
-  //    AND high coverage of the reference's title — coverage is what rejects a
-  //    candidate that merely shares a salient word (e.g. a blog post about "BERT").
-  const best = [crBest, oaBest].filter(Boolean).sort((a, b) => b!.score - a!.score)[0];
+  let best = [crBest, oaBest].filter(Boolean).sort((a, b) => b!.score - a!.score)[0];
+
+  // 3) Only when the best candidate looks wrong (year mismatch / weak match) — the
+  //    signature of a predatory re-post polluting Crossref/OpenAlex — consult Semantic
+  //    Scholar's clean title match. Firing only on hard cases keeps S2 unthrottled.
+  const suspicious = !best || !best.yearOk || best.jac < ACCEPT_JACCARD || best.cov < 0.7;
+  if (suspicious) {
+    const s2Best = pickBest(title, refYear, author, await s2TitleMatch(title));
+    if (s2Best && (!best || s2Best.score > best.score)) best = s2Best;
+  }
+
+  // 4) Accept / low-confidence / abstain on the best candidate.
   if (best) {
     // Require a real token Jaccard (not just coverage): a much longer candidate that
     // merely *embeds* the title (e.g. a blog reposting it) has high coverage but low

@@ -213,11 +213,19 @@ export async function peerReview(doc: ParsedDocument, cfg: LLMConfig): Promise<R
       const citeId = Object.keys(doc.citations).find((k) => doc.citations[k] === c)!;
       const claim = claimForCite(doc, citeId);
       if (!claim) return null;
-      const fetched = await fetchAbstractFor(c.external_ids);
-      let sourceText = fetched?.abstract || "";
+      // Prefer text kept from resolution (reliable, no rate-limited re-fetch);
+      // only call the API if the citation carries neither abstract nor OA URL.
+      let abstractText = c.abstract || "";
+      let oaUrl = c.oa_pdf_url;
+      if (!abstractText && !oaUrl) {
+        const fetched = await fetchAbstractFor(c.external_ids);
+        abstractText = fetched?.abstract || "";
+        oaUrl = fetched?.oa_pdf_url;
+      }
+      let sourceText = abstractText;
       let verified: Evidence["verified"] = sourceText ? "abstract_only" : "metadata_only";
-      if (fetched?.oa_pdf_url) {
-        const passages = await fullTextPassages(fetched.oa_pdf_url, claim.text);
+      if (oaUrl) {
+        const passages = await fullTextPassages(oaUrl, claim.text);
         if (passages) {
           sourceText = passages;
           verified = "full_text";

@@ -38,6 +38,8 @@ export interface Citation {
   csl: CSLItem;
   raw_string: string;
   external_ids: ExternalIds;
+  abstract?: string; // kept from the resolving record to avoid a rate-limited re-fetch
+  oa_pdf_url?: string; // open-access full-text PDF, when known at resolve time
   provenance: {
     parser: string;
     resolved_via: "doi" | "title_match" | "cross_source" | "none";
