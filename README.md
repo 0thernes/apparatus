@@ -232,20 +232,22 @@ This repo is **design‑first**. Start here, in order:
 The end‑to‑end workflow runs on a real paper: **upload → parse → resolve → grounded review → agentic edit → tracked‑changes approval → LaTeX export.** Both invariants are enforced (grounding at the citation‑adding tool; integrity by the validator gate). Verified on the sample paper — parse finds 5 sections / 8 citations (7 resolved against real DOIs), review returns grounded missing‑work + claim‑audit findings, "shorten" and "add citations" produce integrity‑green tracked changes.
 
 ### What's implemented
-- **Parse:** in‑process PDF parser (text‑layer reconstruction → structure → reference segmentation → in‑text linking), citation‑style detection, hidden‑instruction scan.
+- **Parse:** **GROBID‑first** (TEI → IR with DOIs from consolidation) when a GROBID service is reachable; otherwise an in‑process fallback parser (text‑layer reconstruction → structure → reference segmentation → in‑text linking). Style detection + hidden‑instruction scan. ([ADR‑0001](docs/adr/0001-grobid-for-parsing.md))
 - **Resolve:** the layered resolver (DOI → title‑targeted search → Jaccard/coverage/DOI scoring → cross‑source agreement → **abstain**) against OpenAlex · Crossref · Semantic Scholar.
-- **Review:** missing‑work (S2 recommendations + semantic search, deduped vs cited) and existing‑citation audit (abstract‑based NLI), every finding linked to a real source.
+- **Review:** missing‑work (S2 recommendations + semantic search, deduped vs cited) and existing‑citation audit with **full‑text verification** — fetches the cited work's open‑access PDF, runs NLI on the claim‑relevant passages, and tags each verdict `full_text` / `abstract_only` / `metadata_only`. Every finding links to a real source.
 - **Edit:** NL command → typed ops; the `[[cite:id]]` placeholder protocol; the deterministic integrity validator as a release gate; tracked‑changes diff + approve/undo.
-- **Export:** IR → LaTeX with stable cite keys + `thebibliography`.
+- **Citations:** CSL‑JSON canonical model; **real citeproc** (citation.js + `.csl` styles — IEEE/APA/Vancouver) renders the in‑app References *and* the LaTeX bibliography.
+- **Export:** IR → LaTeX with stable `\cite` keys + a citeproc‑rendered bibliography.
 - **Models:** provider‑agnostic Gemini + OpenAI, BYOK, live model list.
+- **Deploy:** standalone **Docker** image + `docker-compose` (app + GROBID), verified end‑to‑end. See [`DEPLOY.md`](DEPLOY.md).
 
 ### Known limitations (honest)
-- **GROBID isn't wired yet.** The shipped parser is the in‑process fallback (great on born‑digital PDFs; weaker on scanned/2‑column/heavy‑math). GROBID is the designed production engine ([ADR‑0001](docs/adr/0001-grobid-for-parsing.md)); `GROBID_URL` is a reserved hook.
-- **Claim audit is abstract‑only** (not full‑text), and labeled as such; SOTA scientific NLI tops ~0.72 F1, so verdicts surface confidence and can abstain.
-- **Title‑identical reposts** (e.g. a blog embedding a paper's full title) can still resolve; we down‑rank them by DOI and Jaccard and otherwise flag `low_confidence` rather than assert — but one such case remains in the sample (`[2]`).
-- **Resolution speed** depends on the free APIs' rate limits (no key needed, but heavy use throttles); add a Semantic Scholar key to raise limits.
-- **citeproc** rendering is a focused IEEE/APA slice renderer behind a clean interface ([docs/05](docs/05-citation-model-and-export.md)); swapping in full citation.js/Pandoc is the next step. LaTeX export returns `.tex` (not a compiled PDF).
-- **No persistence / single session;** the Dual‑LLM quarantine and SSRF gauntlet are designed ([docs/06](docs/06-security.md)) with the hidden‑text scan implemented.
+- **GROBID can't be pulled on the build network.** The VinGroup proxy blocks Docker layers >300 MB, so *locally on that network* parsing uses the in‑process fallback. The GROBID client + TEI→IR parser are **fixture‑verified** (`assets/fixtures/sample.tei.xml`) and run against any reachable GROBID — `docker-compose` wires one automatically on an unrestricted network.
+- **Resolution in fallback mode** can match a title‑identical repost (the sample's `[2]` resolves to a blog reposting the BERT title); it's flagged, and **GROBID's consolidated DOIs fix it** (BERT → canonical `10.18653/v1/N19-1423`, confirmed by fixture).
+- **Full‑text verification needs an open‑access PDF;** otherwise it falls back to the abstract (confidence capped). SOTA scientific NLI tops ~0.72 F1, so verdicts always surface confidence and can abstain.
+- **Resolution speed** depends on the free APIs' rate limits (no key needed, but heavy use throttles); add a Semantic Scholar key to raise them.
+- **citeproc** ships IEEE/APA/Vancouver `.csl` styles (more are a one‑line add). LaTeX export returns `.tex` (a PDF compile step is future work).
+- **Full SSRF gauntlet + Dual‑LLM quarantine are designed** ([docs/06](docs/06-security.md)); implemented today are the hidden‑text scan and https‑only, size/time‑capped OA fetching. No persistence (single session).
 
 Full plan: [`docs/09-roadmap.md`](docs/09-roadmap.md).
 
