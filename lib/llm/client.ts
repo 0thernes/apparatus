@@ -121,51 +121,70 @@ export async function llmJSON<T = any>(cfg: LLMConfig, system: string, user: str
 
 // ---------- model discovery ----------
 
+// Curated latest models (verified June 2026), shown when the live list can't be
+// fetched — no API key, or a transient network failure. The live list (when a key
+// is present and reachable) is authoritative and overrides this.
+const FALLBACK_MODELS: Record<ProviderId, string[]> = {
+  gemini: ["gemini-3.5-flash", "gemini-3.1-pro", "gemini-3.1-flash-lite", "gemini-2.5-flash", "gemini-2.5-pro"],
+  openai: ["gpt-5.5", "gpt-5.4", "gpt-5.4-mini", "gpt-5.4-nano", "o3", "o4-mini", "o3-mini"],
+};
+
 export async function listModels(provider: ProviderId, apiKey?: string): Promise<string[]> {
   const key = (apiKey && apiKey.trim()) || (provider === "gemini" ? process.env.GEMINI_API_KEY : process.env.OPENAI_API_KEY);
-  if (!key) return [];
-  try {
-    if (provider === "gemini") {
-      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${key}`);
-      if (!res.ok) return [];
-      const data = await res.json();
-      return (data.models || [])
-        .filter((m: any) => (m.supportedGenerationMethods || []).includes("generateContent"))
-        .map((m: any) => String(m.name).replace(/^models\//, ""))
-        .filter((n: string) => !/embedding|aqa|imagen/i.test(n));
+  if (key) {
+    try {
+      const live = await fetchLiveModels(provider, key);
+      if (live.length) return live;
+    } catch {
+      /* fall through to the curated list */
     }
-    const res = await fetch("https://api.openai.com/v1/models", {
-      headers: { Authorization: `Bearer ${key}` },
+  }
+  return FALLBACK_MODELS[provider];
+}
+
+async function fetchLiveModels(provider: ProviderId, key: string): Promise<string[]> {
+  if (provider === "gemini") {
+    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${key}`, {
+      signal: AbortSignal.timeout(10000),
     });
     if (!res.ok) return [];
     const data = await res.json();
-    return (data.data || [])
-      .map((m: any) => m.id)
-      .filter((id: string) => /^(gpt-|o\d|chatgpt)/i.test(id) && !/embedding|whisper|tts|dall|image|audio/i.test(id))
-      .sort();
-  } catch {
-    return [];
+    return (data.models || [])
+      .filter((m: any) => (m.supportedGenerationMethods || []).includes("generateContent"))
+      .map((m: any) => String(m.name).replace(/^models\//, ""))
+      .filter((n: string) => !/embedding|aqa|imagen/i.test(n));
   }
+  const res = await fetch("https://api.openai.com/v1/models", {
+    headers: { Authorization: `Bearer ${key}` },
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!res.ok) return [];
+  const data = await res.json();
+  return (data.data || [])
+    .map((m: any) => m.id)
+    .filter((id: string) => /^(gpt-|o\d|chatgpt)/i.test(id) && !/embedding|whisper|tts|dall|image|audio|realtime|moderation/i.test(id))
+    .sort();
 }
 
 export function defaultModel(provider: ProviderId, available: string[]): string {
   if (provider === "gemini") {
     return (
+      available.find((m) => /^gemini-3\.\d+-flash$/.test(m)) ||
+      available.find((m) => /^gemini-3\.\d+-flash-lite$/.test(m)) ||
       available.find((m) => /^gemini-2\.5-flash$/.test(m)) ||
-      available.find((m) => /2\.5-flash$/.test(m)) ||
-      available.find((m) => /2\.5-flash/.test(m) && !/lite|thinking|exp/.test(m)) ||
-      available.find((m) => /flash-latest$/.test(m)) ||
-      available.find((m) => /flash/.test(m) && !/1\.5|2\.0|thinking|exp|lite/.test(m)) ||
+      available.find((m) => /flash/.test(m) && !/1\.5|2\.0|thinking|exp|image/.test(m)) ||
       available.find((m) => /flash/.test(m)) ||
       available[0] ||
       "gemini-2.5-flash"
     );
   }
   return (
-    available.find((m) => /^gpt-4o-mini$/.test(m)) ||
-    available.find((m) => /^gpt-4o$/.test(m)) ||
+    available.find((m) => /^gpt-5(\.\d+)?-mini$/.test(m)) ||
+    available.find((m) => /^gpt-5(\.\d+)?$/.test(m)) ||
+    available.find((m) => /^gpt-5/.test(m) && !/nano/.test(m)) ||
+    available.find((m) => /^o\d-mini$/.test(m)) ||
     available.find((m) => /^gpt-4/.test(m)) ||
     available[0] ||
-    "gpt-4o-mini"
+    "gpt-5.4-mini"
   );
 }
