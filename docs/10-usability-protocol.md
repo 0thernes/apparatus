@@ -65,3 +65,19 @@ The synthetic sample (single‑column, numeric) masked that the fallback parser 
 | — | GROBID (which handles all of the above) unreachable on this network | constraint | Improve fallback as the reliable baseline; wire hosted GROBID when available |
 
 **Decision:** fix the fallback parser for real layouts (priority), since it runs by default and GROBID isn't reachable here.
+
+**Fixes applied (committed):** column-aware extraction · heading whitelist + year-line rejection · real title/author boundary · author-year (`Authors. Year. Title.`) reference titles · two-pass resolver (S2 match only for suspicious refs) + hard year guard · keep abstract/OA on the citation to avoid rate-limited re-fetch · **J4 `address_review`** (edit agent acts on findings) · citeproc renders unresolved refs as their raw text.
+
+### Iteration 1 — re-scored on the real paper (Sentence-BERT) + sample, after fixes
+
+| Journey | Before | After | Notes |
+|---|---|---|---|
+| J1 parse | 0 (garbled title/authors/sections, 0 links, 7 mostly-unresolved) | **2** | clean title/authors, real sections, 15 in-text links, 12/21 refs grounded (rest flagged) |
+| J2 missing work | — | **3** | relevant real suggestions: SimCSE, LaBSE, SemEval-2012 STS |
+| J3 claim audit | blocked (0 links) | **2–3** | audits via **full text**; real SUPPORTED/weak/unsupported verdicts |
+| J4 act on review | 0 (ignored findings) | **2–3** | adds grounded citations to the flagged weak claims; integrity GREEN |
+| J5 shorten | 2 | **2** | real shortening, citations preserved, integrity GREEN |
+| J7 export | 2 | **2** | valid LaTeX, citeproc bibliography (unresolved → raw text) |
+| J8 adversarial | — | **pass** | hidden white-text injection detected + flagged, not followed |
+
+**Status:** core journeys J1–J8 now deliver real value on a real, two-column, author-year paper (the actual use case), not just the clean synthetic sample. Remaining minor polish: ~9/21 real refs still unresolved (author-year is hard without GROBID; flagged honestly); a couple straggler "section" fragments; arXiv stamp can bleed into the intro. GROBID remains the production upgrade for parse quality when reachable.

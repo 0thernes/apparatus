@@ -49,6 +49,12 @@ export function formatBibliography(ordered: { id: string; c: Citation }[], style
   ensureStyles();
   const tpl = template(style);
   return ordered.map(({ id, c }) => {
+    // Unresolved / author-less entries: show the original reference text rather than a
+    // mangled "Authors. (n.d.)." citeproc rendering (honest about what we couldn't parse).
+    if (c.status === "unresolved" || !c.csl.author?.length) {
+      const raw = (c.raw_string || c.csl.title || "").replace(/\s+/g, " ").trim();
+      if (raw) return { id, number: c.number, text: raw };
+    }
     let text: string;
     try {
       const out = new Cite([toCSL(c, id)]).format("bibliography", { format: "text", template: tpl, lang: "en-US" });
