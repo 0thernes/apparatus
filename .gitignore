@@ -1,0 +1,53 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+.yarn/
+
+# Next.js / build
+.next/
+out/
+build/
+dist/
+*.tsbuildinfo
+next-env.d.ts
+
+# Python (parsing/export service)
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+
+# Environment & secrets — never commit keys
+.env
+.env.*
+!.env.example
+
+# Local data / uploads / caches
+/uploads/
+/tmp/
+/.cache/
+/data/local/
+*.log
+
+# API recordings (cassettes) are committed; live caches are not
+/cache/live/
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# LaTeX build artifacts
+*.aux
+*.bbl
+*.blg
+*.out
+*.toc
+*.fls
+*.fdb_latexmk
+*.synctex.gz
