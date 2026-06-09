@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<TEI xmlns="http://www.tei-c.org/ns/1.0">
+  <teiHeader>
+    <fileDesc>
+      <titleStmt>
+        <title level="a" type="main">Adaptive Retrieval-Augmented Summarization for Low-Resource Scientific Text</title>
+      </titleStmt>
+      <sourceDesc>
+        <biblStruct>
+          <analytic>
+            <author><persName><forename type="first">Mai</forename><forename type="middle">Q</forename><surname>Nguyen</surname></persName></author>
+            <author><persName><forename type="first">Lena</forename><surname>Hofmann</surname></persName></author>
+            <author><persName><forename type="first">Diego</forename><forename type="middle">R</forename><surname>Santos</surname></persName></author>
+          </analytic>
+        </biblStruct>
+      </sourceDesc>
+    </fileDesc>
+    <profileDesc>
+      <abstract><div><p>Scientific summarization in low-resource domains remains difficult because annotated data is scarce and source documents are long and citation-dense.</p></div></abstract>
+    </profileDesc>
+  </teiHeader>
+  <text xml:lang="en">
+    <body>
+      <div>
+        <head n="1">Introduction</head>
+        <p>Pretrained Transformer language models <ref type="bibr" target="#b0">[1]</ref><ref type="bibr" target="#b1">[2]</ref> have advanced abstractive summarization. Conditioning generation on retrieved evidence <ref type="bibr" target="#b2">[3]</ref> mitigates hallucination by grounding outputs in source passages.</p>
+      </div>
+      <div>
+        <head n="2">Method</head>
+        <p>Our dense retriever follows the self-attention formulation, which has been shown to improve passage recall <ref type="bibr" target="#b0">[1]</ref>. We fine-tune with a faithfulness-aware objective that penalizes unsupported tokens <ref type="bibr" target="#b2">[3]</ref>.</p>
+      </div>
+    </body>
+    <back>
+      <div type="references">
+        <listBibl>
+          <biblStruct xml:id="b0">
+            <analytic>
+              <title level="a" type="main">Attention Is All You Need</title>
+              <author><persName><forename type="first">Ashish</forename><surname>Vaswani</surname></persName></author>
+              <author><persName><forename type="first">Noam</forename><surname>Shazeer</surname></persName></author>
+            </analytic>
+            <monogr><title level="m">Advances in Neural Information Processing Systems</title><imprint><date type="published" when="2017">2017</date></imprint></monogr>
+            <idno type="DOI">10.48550/arXiv.1706.03762</idno>
+            <note type="raw_reference">Vaswani, A., Shazeer, N., et al. Attention Is All You Need. NeurIPS, 2017.</note>
+          </biblStruct>
+          <biblStruct xml:id="b1">
+            <analytic>
+              <title level="a" type="main">BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding</title>
+              <author><persName><forename type="first">Jacob</forename><surname>Devlin</surname></persName></author>
+            </analytic>
+            <monogr><title level="m">NAACL-HLT</title><imprint><date when="2019">2019</date></imprint></monogr>
+            <idno type="DOI">10.18653/v1/N19-1423</idno>
+            <note type="raw_reference">Devlin, J., et al. BERT. NAACL-HLT, 2019.</note>
+          </biblStruct>
+          <biblStruct xml:id="b2">
+            <analytic>
+              <title level="a" type="main">Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks</title>
+              <author><persName><forename type="first">Patrick</forename><surname>Lewis</surname></persName></author>
+            </analytic>
+            <monogr><title level="m">Advances in Neural Information Processing Systems</title><imprint><date when="2020">2020</date></imprint></monogr>
+            <note type="raw_reference">Lewis, P., et al. Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks. NeurIPS, 2020.</note>
+          </biblStruct>
+        </listBibl>
+      </div>
+    </back>
+  </text>
+</TEI>

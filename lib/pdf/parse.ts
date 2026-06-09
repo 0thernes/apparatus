@@ -15,6 +15,7 @@ import {
 } from "@/lib/types";
 import { uid, extractYear, firstAuthorSurname } from "@/lib/util/text";
 import { resolveReference } from "@/lib/resolve/resolver";
+import { grobidAlive, parseWithGrobid } from "@/lib/pdf/grobid";
 
 const HEADING_KEYWORDS =
   /^(abstract|introduction|related work|background|method(s|ology)?|approach|model|experiments?|evaluation|results?|analysis|discussion|limitations?|conclusions?|references|bibliography|acknowledg(e)?ments?|appendix)\b/i;
@@ -68,6 +69,16 @@ function itemsToLines(items: any[]): string {
 }
 
 export async function parsePdf(buf: ArrayBuffer, filename = "paper.pdf"): Promise<ParsedDocument> {
+  // Prefer GROBID when a service is configured and reachable (ADR-0001).
+  const grobidUrl = process.env.GROBID_URL?.trim();
+  if (grobidUrl) {
+    try {
+      if (await grobidAlive(grobidUrl)) return await parseWithGrobid(buf, grobidUrl, filename);
+    } catch {
+      /* fall through to the in-process parser */
+    }
+  }
+
   const { text, pages } = await extractPdfText(buf);
   const notes: string[] = [];
 
