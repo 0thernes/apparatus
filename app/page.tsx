@@ -126,7 +126,7 @@ export default function Home() {
       setError(null);
       pushLog({ kind: "user", text: command });
       try {
-        const cs = await apiEdit(doc, command, { provider, model, apiKey });
+        const cs = await apiEdit(doc, command, { provider, model, apiKey }, findings);
         cs.plan.forEach((t) => pushLog({ kind: "plan", text: t }));
         cs.notes.forEach((t) => pushLog({ kind: "note", text: t }));
         setChangeset(cs);
@@ -138,7 +138,7 @@ export default function Home() {
         setEditing(false);
       }
     },
-    [doc, provider, model, apiKey]
+    [doc, provider, model, apiKey, findings]
   );
 
   const onAccept = useCallback(() => {

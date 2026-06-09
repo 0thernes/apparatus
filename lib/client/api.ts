@@ -37,11 +37,16 @@ export async function apiReview(
   return jsonOrThrow(res);
 }
 
-export async function apiEdit(doc: ParsedDocument, command: string, cfg: LLMConfig): Promise<ChangeSet> {
+export async function apiEdit(
+  doc: ParsedDocument,
+  command: string,
+  cfg: LLMConfig,
+  findings: Finding[] = []
+): Promise<ChangeSet> {
   const res = await fetch("/api/edit", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ doc, command, ...cfg }),
+    body: JSON.stringify({ doc, command, findings, ...cfg }),
   });
   return (await jsonOrThrow(res)).changeset;
 }

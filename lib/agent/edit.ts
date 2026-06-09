@@ -8,11 +8,19 @@ import {
   Citation,
   EditOp,
   Evidence,
+  Finding,
   LLMConfig,
   ParsedDocument,
   Section,
 } from "@/lib/types";
-import { openAlexSearch, s2Search, WorkRecord } from "@/lib/literature/client";
+import {
+  fetchAbstractFor,
+  openAlexSearch,
+  openAlexTitleSearch,
+  s2Search,
+  s2TitleMatch,
+  WorkRecord,
+} from "@/lib/literature/client";
 import { llmJSON } from "@/lib/llm/client";
 import { validateIntegrity } from "@/lib/citation/validate";
 import {
@@ -23,7 +31,7 @@ import {
 } from "@/lib/doc/document";
 import { normalizeTitle, truncate, uid } from "@/lib/util/text";
 
-type Intent = "add_support" | "shorten" | "generic";
+type Intent = "add_support" | "shorten" | "generic" | "address_review";
 
 interface Interpreted {
   intent: Intent;
@@ -31,8 +39,9 @@ interface Interpreted {
   plan: string[];
 }
 
-function heuristicIntent(command: string): Intent {
+function heuristicIntent(command: string, hasFindings: boolean): Intent {
   const c = command.toLowerCase();
+  if (hasFindings && /\b(review|reviewer|finding|feedback|weak|address the|act on|strengthen|incorporate)\b/.test(c)) return "address_review";
   if (/\b(short|shorten|concise|tighten|trim|reduce|cut)\b/.test(c)) return "shorten";
   if (/\b(cit|citation|reference|support|evidence|sources?)\b/.test(c)) return "add_support";
   return "generic";
@@ -49,6 +58,7 @@ function resolveSection(doc: ParsedDocument, q: string): Section | null {
 }
 
 function citationFromRecord(r: WorkRecord): Citation | null {
+  if (!r || !r.external_ids || !r.csl) return null;
   const grounded = r.external_ids.DOI || r.external_ids.openalex || r.external_ids.s2_corpusId || r.external_ids.arxiv;
   if (!grounded || !r.csl.title) return null; // cannot ground -> cannot add
   return {
@@ -89,18 +99,109 @@ function blockTextById(doc: ParsedDocument, blockId: string): string {
   return "";
 }
 
-export async function runEditCommand(doc: ParsedDocument, command: string, cfg: LLMConfig): Promise<ChangeSet> {
+function blockForFinding(doc: ParsedDocument, f: Finding) {
+  if (f.anchor?.blockId) {
+    for (const s of doc.sections) {
+      const b = s.blocks.find((x) => x.id === f.anchor!.blockId);
+      if (b) return b;
+    }
+  }
+  const sec = doc.sections.find((s) => s.id === f.sectionId);
+  return sec?.blocks[0] || doc.sections[0]?.blocks[0] || null;
+}
+
+function evidenceFromCitation(c: Citation): Evidence {
+  return {
+    source_id: c.external_ids.DOI || c.external_ids.openalex || c.external_ids.s2_corpusId || c.csl.title || "",
+    title: c.csl.title || "",
+    url: c.csl.URL || (c.external_ids.DOI ? `https://doi.org/${c.external_ids.DOI}` : "#"),
+    year: c.csl.issued?.["date-parts"]?.[0]?.[0],
+    authors: (c.csl.author || []).map((a) => a.family).slice(0, 3).join(", "),
+    method: "cited_lookup",
+  };
+}
+
+// Re-ground a finding's evidence source into a full Citation (id lookup, else title search).
+async function citationFromEvidence(ev: Evidence): Promise<Citation | null> {
+  const sid = ev.source_id || "";
+  const ids = /^10\./.test(sid) ? { DOI: sid } : /^W\d/.test(sid) ? { openalex: sid } : sid && !/\s/.test(sid) ? { s2_corpusId: sid } : {};
+  let rec = Object.keys(ids).length ? await fetchAbstractFor(ids as any) : null;
+  if (!rec && ev.title) {
+    const hits = await openAlexTitleSearch(ev.title, 3);
+    rec = hits[0] || (await s2TitleMatch(ev.title))[0] || null;
+  }
+  return rec ? citationFromRecord(rec) : null;
+}
+
+// Find a real, uncited supporting source for a flagged claim.
+async function searchForClaim(claim: string, cited: Set<string>): Promise<WorkRecord[]> {
+  const [oa, s2] = await Promise.all([openAlexSearch(claim, 5), s2Search(claim, 4)]);
+  return dedupe([...oa, ...s2]).filter((r) => r.csl.title && !cited.has(normalizeTitle(r.csl.title)));
+}
+
+// J4: turn peer-review findings into grounded, integrity-safe edit ops.
+async function addressReview(doc: ParsedDocument, findings: Finding[], _cfg: LLMConfig) {
+  const ops: EditOp[] = [];
+  const added: Citation[] = [];
+  const sources: Evidence[] = [];
   const notes: string[] = [];
+  const cited = new Set(Object.values(doc.citations).map((c) => (c.csl.title ? normalizeTitle(c.csl.title) : "")));
+  // Address the most severe first: unsupported claims, then weak support, then gaps.
+  const priority: Record<string, number> = { unsupported_claim: 0, weak_support: 1, missing_citation: 2 };
+  const actionable = findings
+    .filter((f) => f.type in priority)
+    .sort((a, b) => priority[a.type] - priority[b.type])
+    .slice(0, 5);
+  if (!actionable.length) {
+    notes.push("No citation-actionable findings — the review's other notes need a human decision.");
+    return { ops, added, sources, notes };
+  }
+  for (const f of actionable) {
+    const block = blockForFinding(doc, f);
+    if (!block) continue;
+    const cit =
+      f.type === "missing_citation"
+        ? await citationFromEvidence(f.evidence)
+        : citationFromRecord((await searchForClaim(f.claim_text, cited))[0] || ({} as WorkRecord));
+    if (!cit || !cit.csl.title) {
+      notes.push(`Couldn't ground a citation for: "${truncate(f.claim_text || f.evidence.title, 64)}"`);
+      continue;
+    }
+    const key = normalizeTitle(cit.csl.title);
+    if (cited.has(key)) {
+      notes.push(`Already cited, skipped: ${truncate(cit.csl.title, 56)}`);
+      continue;
+    }
+    cited.add(key);
+    const citeId = uid("c");
+    ops.push({ op: "add_citation_to_store", citeId, citation: cit });
+    ops.push({ op: "insert_citation", blockId: block.id, citeId });
+    added.push(cit);
+    sources.push(evidenceFromCitation(cit));
+    notes.push(`${f.type === "missing_citation" ? "Added missing work" : "Strengthened a flagged claim"}: "${truncate(cit.csl.title, 60)}"`);
+  }
+  return { ops, added, sources, notes };
+}
+
+export async function runEditCommand(
+  doc: ParsedDocument,
+  command: string,
+  cfg: LLMConfig,
+  findings: Finding[] = []
+): Promise<ChangeSet> {
+  const notes: string[] = [];
+  const hasFindings = findings.length > 0;
   let interp: Interpreted;
   try {
     interp = await llmJSON<Interpreted>(
       cfg,
-      'You convert an editing instruction for a research paper into an action. intent is one of "add_support" (add citations/find supporting references), "shorten" (make text more concise), or "generic" (other rewrites). section is the target section name if mentioned, else "". Also give a short human-readable plan (2-4 steps). Return JSON {"intent":string,"section":string,"plan":string[]}.',
+      `You convert an editing instruction for a research paper into an action. intent is one of "add_support" (add citations/find supporting references), "shorten" (make text more concise), "address_review" (act on the existing peer-review findings — ${hasFindings ? "findings ARE available" : "no findings available, do not use"}), or "generic" (other rewrites). section is the target section name if mentioned, else "". Also give a short human-readable plan (2-4 steps). Return JSON {"intent":string,"section":string,"plan":string[]}.`,
       `Sections: ${doc.sections.map((s) => s.heading).join("; ")}\nInstruction: ${command}`
     );
-    if (!["add_support", "shorten", "generic"].includes(interp.intent)) interp.intent = heuristicIntent(command);
+    if (!["add_support", "shorten", "generic", "address_review"].includes(interp.intent)) interp.intent = heuristicIntent(command, hasFindings);
+    if (interp.intent === "address_review" && !hasFindings) interp.intent = heuristicIntent(command, false);
   } catch {
-    interp = { intent: heuristicIntent(command), section: "", plan: [] };
+    interp = { intent: heuristicIntent(command, hasFindings), section: "", plan: [] };
   }
 
   const target = resolveSection(doc, interp.section);
@@ -110,7 +211,14 @@ export async function runEditCommand(doc: ParsedDocument, command: string, cfg: 
   const added: Citation[] = [];
   const sources: Evidence[] = [];
 
-  if (interp.intent === "add_support") {
+  if (interp.intent === "address_review" && hasFindings) {
+    const r = await addressReview(doc, findings, cfg);
+    ops = r.ops;
+    added.push(...r.added);
+    sources.push(...r.sources);
+    notes.push(...r.notes);
+    if (!ops.length) notes.push("Couldn't auto-action the findings — apply them individually from the review panel.");
+  } else if (interp.intent === "add_support") {
     const sec = target || doc.sections[0];
     if (sec) {
       const query = `${sec.heading.replace(/^\d+\s*/, "")} ${truncate(sectionText(doc, sec), 200)} ${doc.meta.title}`;
@@ -227,6 +335,8 @@ function dedupe(records: WorkRecord[]): WorkRecord[] {
 
 function defaultPlan(intent: Intent, section?: string): string[] {
   const where = section ? ` in "${section}"` : "";
+  if (intent === "address_review")
+    return ["Read the peer-review findings", "Re-ground each flagged claim / missing work in a real source", "Attach the citation and run the integrity check"];
   if (intent === "add_support")
     return [`Read the claims${where}`, "Search OpenAlex + Semantic Scholar", "Keep only real, uncited papers", "Attach the best support and run the integrity check"];
   if (intent === "shorten")
