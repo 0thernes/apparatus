@@ -180,6 +180,7 @@ export interface ChangeSet {
   sources: Evidence[];
   integrity: IntegrityReport;
   notes: string[];
+  answer?: string; // set when the input was a question (read-only Q&A, no edits)
 }
 
 // ---- LLM ----

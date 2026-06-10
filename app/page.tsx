@@ -10,7 +10,7 @@ import { PaperView } from "@/components/PaperView";
 import { AgentPanel } from "@/components/AgentPanel";
 import { Logo, Spinner } from "@/components/bits";
 
-type LogEntry = { kind: "user" | "plan" | "log" | "note"; text: string };
+type LogEntry = { kind: "user" | "plan" | "log" | "note" | "answer"; text: string };
 
 export default function Home() {
   const [doc, setDoc] = useState<ParsedDocument | null>(null);
@@ -127,10 +127,16 @@ export default function Home() {
       pushLog({ kind: "user", text: command });
       try {
         const cs = await apiEdit(doc, command, { provider, model, apiKey }, findings);
-        cs.plan.forEach((t) => pushLog({ kind: "plan", text: t }));
-        cs.notes.forEach((t) => pushLog({ kind: "note", text: t }));
-        setChangeset(cs);
-        if (!cs.ops.length) pushLog({ kind: "note", text: "No changes proposed." });
+        if (cs.answer) {
+          // The agent chose to answer (a question) — show it in chat, never touch the manuscript.
+          pushLog({ kind: "answer", text: cs.answer });
+        } else {
+          // The agent chose to edit — surface its reasoning + notes, and the staged diff
+          // (only when it actually produced ops; an honest "found nothing" stays a note).
+          cs.plan.forEach((t) => pushLog({ kind: "plan", text: t }));
+          cs.notes.forEach((t) => pushLog({ kind: "note", text: t }));
+          if (cs.ops.length) setChangeset(cs);
+        }
       } catch (e: any) {
         setError(e.message);
         pushLog({ kind: "note", text: `Edit failed: ${e.message}` });

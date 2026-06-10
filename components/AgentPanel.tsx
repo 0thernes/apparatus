@@ -17,16 +17,17 @@ export interface AgentPanelProps {
   reviewing: boolean;
   onCommand: (cmd: string) => void;
   editing: boolean;
-  log: { kind: "user" | "plan" | "log" | "note"; text: string }[];
+  log: { kind: "user" | "plan" | "log" | "note" | "answer"; text: string }[];
   changeset: ChangeSet | null;
   onAccept: () => void;
   onReject: () => void;
 }
 
 const SUGGESTIONS = [
+  "What is this paper about?",
   "Add more citations to the introduction",
   "Make the introduction shorter",
-  "Find more support for the methodology",
+  "Address the peer-review findings",
 ];
 
 export function AgentPanel(p: AgentPanelProps) {
@@ -140,7 +141,7 @@ export function AgentPanel(p: AgentPanelProps) {
               }
             }}
             rows={1}
-            placeholder="Tell the agent how to improve the paper…"
+            placeholder="Ask about the paper, or tell the agent how to improve it…"
             className="flex-1 resize-none text-sm rounded-lg border border-line bg-panel px-3 py-2 focus:outline-none focus:border-accent max-h-28 scroll-thin"
           />
           <button onClick={() => submit(cmd)} disabled={p.editing || !cmd.trim()} className="btn-primary px-3 py-2">
@@ -155,6 +156,12 @@ export function AgentPanel(p: AgentPanelProps) {
 function LogLine({ kind, text }: { kind: string; text: string }) {
   if (kind === "user")
     return <div className="text-[13px] text-ink bg-accent-soft rounded-lg px-3 py-2 ml-6">{text}</div>;
+  if (kind === "answer")
+    return (
+      <div className="text-[13px] text-ink leading-relaxed bg-chrome border border-line rounded-lg px-3 py-2 mr-6 whitespace-pre-wrap">
+        {text}
+      </div>
+    );
   if (kind === "plan")
     return <div className="text-[12px] text-ink-soft flex gap-2"><span className="text-accent">▸</span><span>{text}</span></div>;
   if (kind === "note")

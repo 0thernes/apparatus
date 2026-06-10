@@ -1,8 +1,15 @@
-// Agentic editing (docs/04 §4-5). NL command -> typed, staged ops -> integrity gate.
-// New citations are grounded (built only from real retrieved records); rewrites use
-// the [[cite:id]] placeholder protocol so the model cannot malform a citation.
+// Agentic editing (docs/04). The model runs a TOOL-CALLING LOOP and decides, each
+// turn, which tool to call — answer the user, search the literature, attach a grounded
+// citation, rewrite a block, or apply the peer-review findings. There is no regex /
+// heuristic routing: the LLM chooses. Two invariants are enforced by the TOOLS, not by
+// trusting the model:
+//   • Grounding  — a citation can only be created from a record returned by
+//     search_literature; the model cites it by id and never supplies bibliographic data.
+//   • Integrity  — every edit becomes a typed op and must pass the integrity validator
+//     before any diff is shown; rewrites must keep every [[cite:id]] placeholder.
 
 import {
+  Block,
   BlockDiff,
   ChangeSet,
   Citation,
@@ -21,7 +28,7 @@ import {
   s2TitleMatch,
   WorkRecord,
 } from "@/lib/literature/client";
-import { llmJSON } from "@/lib/llm/client";
+import { ChatMsg, extractJSON, llmChat } from "@/lib/llm/client";
 import { validateIntegrity } from "@/lib/citation/validate";
 import {
   applyOps,
@@ -31,31 +38,10 @@ import {
 } from "@/lib/doc/document";
 import { normalizeTitle, truncate, uid } from "@/lib/util/text";
 
-type Intent = "add_support" | "shorten" | "generic" | "address_review";
-
-interface Interpreted {
-  intent: Intent;
-  section: string;
-  plan: string[];
-}
-
-function heuristicIntent(command: string, hasFindings: boolean): Intent {
-  const c = command.toLowerCase();
-  if (hasFindings && /\b(review|reviewer|finding|feedback|weak|address the|act on|strengthen|incorporate)\b/.test(c)) return "address_review";
-  if (/\b(short|shorten|concise|tighten|trim|reduce|cut)\b/.test(c)) return "shorten";
-  if (/\b(cit|citation|reference|support|evidence|sources?)\b/.test(c)) return "add_support";
-  return "generic";
-}
-
-function resolveSection(doc: ParsedDocument, q: string): Section | null {
-  if (!q) return null;
-  const needle = q.toLowerCase().replace(/^\d+(\.\d+)*\s*/, "").trim();
-  return (
-    doc.sections.find((s) => s.heading.toLowerCase().includes(needle)) ||
-    doc.sections.find((s) => needle.includes(s.heading.toLowerCase().replace(/^\d+(\.\d+)*\s*/, ""))) ||
-    null
-  );
-}
+// ---------------------------------------------------------------------------
+// Grounding helpers — the only way a Citation ever comes into existence is from
+// a real retrieved record (DOI / OpenAlex / S2 / arXiv id). The model cannot mint one.
+// ---------------------------------------------------------------------------
 
 function citationFromRecord(r: WorkRecord): Citation | null {
   if (!r || !r.external_ids || !r.csl) return null;
@@ -87,16 +73,21 @@ function recordEvidence(r: WorkRecord): Evidence {
   };
 }
 
-function sectionText(doc: ParsedDocument, s: Section): string {
-  return s.blocks.map((b) => blockText(b, doc.citations, doc.meta.detected_style)).join(" ");
-}
-
 function blockTextById(doc: ParsedDocument, blockId: string): string {
   for (const s of doc.sections) {
     const b = s.blocks.find((x) => x.id === blockId);
     if (b) return blockText(b, doc.citations, doc.meta.detected_style);
   }
   return "";
+}
+
+function findBlock(doc: ParsedDocument, blockId: string): { block: Block; section: Section } | null {
+  if (!blockId) return null;
+  for (const s of doc.sections) {
+    const b = s.blocks.find((x) => x.id === blockId);
+    if (b) return { block: b, section: s };
+  }
+  return null;
 }
 
 function blockForFinding(doc: ParsedDocument, f: Finding) {
@@ -139,14 +130,70 @@ async function searchForClaim(claim: string, cited: Set<string>): Promise<WorkRe
   return dedupe([...oa, ...s2]).filter((r) => r.csl.title && !cited.has(normalizeTitle(r.csl.title)));
 }
 
-// J4: turn peer-review findings into grounded, integrity-safe edit ops.
-async function addressReview(doc: ParsedDocument, findings: Finding[], _cfg: LLMConfig) {
+function dedupe(records: WorkRecord[]): WorkRecord[] {
+  const seen = new Set<string>();
+  const out: WorkRecord[] = [];
+  for (const r of records) {
+    const k = r.external_ids.DOI?.toLowerCase() || (r.csl.title ? normalizeTitle(r.csl.title) : "");
+    if (!k || seen.has(k)) continue;
+    seen.add(k);
+    out.push(r);
+  }
+  return out;
+}
+
+// During a rewrite the model may place a freshly-searched candidate exactly where the
+// citation belongs, as [[cite:S1]] / [S1] / (S1). We ground each such marker into a real
+// citation (minting the store op) and rewrite it to a proper [[cite:<citeId>]] placeholder.
+// Reuses an existing citation if it's the same paper; STRIPS any Sx that was never
+// searched — an ungrounded marker is never allowed to reach the manuscript.
+function groundCandidateMarkers(
+  text: string,
+  ctx: {
+    searchCache: Map<string, WorkRecord>;
+    cited: Set<string>;
+    titleToCiteId: Map<string, string>;
+    sxToCite: Map<string, string>;
+    ops: EditOp[];
+    added: Citation[];
+    sources: Evidence[];
+    notes: string[];
+  }
+): string {
+  return text.replace(/\[\[cite:(S\d+)\]\]|\[(S\d+)\]|\((S\d+)\)/g, (_m, a, b, c) => {
+    const sx = a || b || c;
+    const rec = ctx.searchCache.get(sx);
+    const cit = rec ? citationFromRecord(rec) : null;
+    if (!cit || !cit.csl.title) {
+      ctx.notes.push(`Removed an ungrounded citation marker (${sx}) — only real searched sources are cited.`);
+      return "";
+    }
+    const key = normalizeTitle(cit.csl.title);
+    const prior = ctx.sxToCite.get(sx) || ctx.titleToCiteId.get(key);
+    if (prior) {
+      ctx.sxToCite.set(sx, prior);
+      return `[[cite:${prior}]]`;
+    }
+    const citeId = uid("c");
+    ctx.cited.add(key);
+    ctx.titleToCiteId.set(key, citeId);
+    ctx.sxToCite.set(sx, citeId);
+    ctx.ops.push({ op: "add_citation_to_store", citeId, citation: cit });
+    ctx.added.push(cit);
+    ctx.sources.push(recordEvidence(rec!));
+    ctx.notes.push(`Grounded inline citation "${truncate(cit.csl.title, 60)}".`);
+    return `[[cite:${citeId}]]`;
+  });
+}
+
+// The apply_findings tool delegates here: ground each flagged claim / missing work in a
+// real source and stage integrity-safe ops. (Used to be its own "address_review" intent;
+// it is now one tool the agent may choose.)
+async function addressReview(doc: ParsedDocument, findings: Finding[], cited: Set<string>) {
   const ops: EditOp[] = [];
   const added: Citation[] = [];
   const sources: Evidence[] = [];
   const notes: string[] = [];
-  const cited = new Set(Object.values(doc.citations).map((c) => (c.csl.title ? normalizeTitle(c.csl.title) : "")));
-  // Address the most severe first: unsupported claims, then weak support, then gaps.
   const priority: Record<string, number> = { unsupported_claim: 0, weak_support: 1, missing_citation: 2 };
   const actionable = findings
     .filter((f) => f.type in priority)
@@ -183,108 +230,195 @@ async function addressReview(doc: ParsedDocument, findings: Finding[], _cfg: LLM
   return { ops, added, sources, notes };
 }
 
+// ---------------------------------------------------------------------------
+// Agent context — the paper, its block ids (so the model can target edits), the
+// existing citations, and the peer-review findings, all rendered for the prompt.
+// ---------------------------------------------------------------------------
+
+function paperContextForAgent(doc: ParsedDocument, findings: Finding[]): string {
+  const authors = doc.meta.authors.map((a) => `${a.given || ""} ${a.family}`.trim()).filter(Boolean).join(", ");
+  const head = `Title: ${doc.meta.title}\nAuthors: ${authors || "(unknown)"}\nAbstract: ${truncate(doc.meta.abstract || "(none)", 500)}`;
+  const secs = doc.sections
+    .map((s) => {
+      const blocks = s.blocks
+        .map((b) => `  [${b.id}] ${truncate(blockText(b, doc.citations, doc.meta.detected_style), 220)}`)
+        .join("\n");
+      return `## ${s.heading}\n${blocks || "  (empty)"}`;
+    })
+    .join("\n");
+  const cites = Object.values(doc.citations)
+    .slice(0, 40)
+    .map((c) => `- ${truncate(c.csl.title || c.raw_string, 90)} (${c.status})`)
+    .join("\n");
+  let findingsBlock = "";
+  if (findings.length) {
+    findingsBlock =
+      `\n\nPEER-REVIEW FINDINGS (${findings.length}) — actionable in one shot via apply_findings():\n` +
+      findings
+        .slice(0, 12)
+        .map((x, i) => `F${i + 1} [${x.type}] ${truncate(x.suggestion, 120)} (source: ${truncate(x.evidence.title, 60)})`)
+        .join("\n");
+  }
+  return `${head}\n\nSECTIONS & BLOCKS (target edits by [blockId]):\n${secs}\n\nEXISTING CITATIONS (${Object.keys(doc.citations).length} total, first 40):\n${cites || "(none)"}${findingsBlock}`;
+}
+
+const ROLE_AND_RULES = `You are Apparatus, an agent that helps a researcher improve THEIR OWN manuscript. You operate as a tool-calling loop: each turn you emit exactly ONE tool call as JSON {"thought": string, "tool": string, "args": object}. After each call you receive an "Observation" and continue, until you call "answer" or "finish".
+
+RULES (non-negotiable):
+- DECIDE INTENT YOURSELF. If the user is ASKING something — a question, or "explain / summarize / what / why / how / who / is X supported?" — call "answer" with a complete reply grounded ONLY in the paper context above. Do NOT edit the manuscript for a question. Never invent facts, numbers, or results.
+- If the user INSTRUCTS a change (add citations, shorten, rewrite, strengthen, address the review…), use the editing tools, then "finish".
+- You may NEVER write citation metadata yourself. To add a citation you MUST first call search_literature; then EITHER place its returned id as a [[cite:S1]] placeholder inside a rewrite_block (precise inline placement, grounded automatically), OR call cite_block with that Sx id (appends to the block). Only ids returned by search_literature are valid; never fabricate a source.
+- When rewriting a block, preserve every existing [[cite:ID]] placeholder exactly — never delete or alter one. Do NOT write bare numeric markers like [4] or stray ids in the prose; the only legal citation token is [[cite:…]].
+- Prefer the smallest set of changes that satisfies the request. If you cannot ground something in a real source, say so honestly in the finish summary instead of fabricating.`;
+
+const TOOLS_DOC = `- answer(text): Reply to the user's question or request for explanation/summary. TERMINAL. Use for anything that is not an explicit change to the manuscript.
+- search_literature(query): Search OpenAlex + Semantic Scholar for REAL papers. Returns candidate ids S1, S2, … that you may cite. Use a focused query: the claim text + topic keywords.
+- cite_block(blockId, candidate, rationale): Append a candidate (by its Sx id from a prior search) as a citation at the END of the given block. Use when you just need to attach support without changing wording; for precise placement, prefer a [[cite:Sx]] placeholder inside rewrite_block.
+- rewrite_block(blockId, text): Replace one block's text. Keep every existing [[cite:ID]] placeholder. To add a NEW citation inline, put a searched candidate's id as [[cite:S1]] exactly where it belongs — it is grounded into a real citation automatically. Never write bare markers like [4]. Use for shorten / clarify / rephrase / polish / inline citing.
+- apply_findings(): Auto-ground and attach citations for the peer-review findings listed above. Use when the user asks to address / act on / strengthen the review.
+- finish(summary): TERMINAL. Call once the requested edits are staged; give a one-line summary of what changed.`;
+
+const TOOL_NAMES = ["answer", "search_literature", "cite_block", "rewrite_block", "apply_findings", "finish"];
+const MAX_STEPS = 8;
+
+// ---------------------------------------------------------------------------
+// The loop.
+// ---------------------------------------------------------------------------
+
 export async function runEditCommand(
   doc: ParsedDocument,
   command: string,
   cfg: LLMConfig,
   findings: Finding[] = []
 ): Promise<ChangeSet> {
-  const notes: string[] = [];
-  const hasFindings = findings.length > 0;
-  let interp: Interpreted;
-  try {
-    interp = await llmJSON<Interpreted>(
-      cfg,
-      `You convert an editing instruction for a research paper into an action. intent is one of "add_support" (add citations/find supporting references), "shorten" (make text more concise), "address_review" (act on the existing peer-review findings — ${hasFindings ? "findings ARE available" : "no findings available, do not use"}), or "generic" (other rewrites). section is the target section name if mentioned, else "". Also give a short human-readable plan (2-4 steps). Return JSON {"intent":string,"section":string,"plan":string[]}.`,
-      `Sections: ${doc.sections.map((s) => s.heading).join("; ")}\nInstruction: ${command}`
-    );
-    if (!["add_support", "shorten", "generic", "address_review"].includes(interp.intent)) interp.intent = heuristicIntent(command, hasFindings);
-    if (interp.intent === "address_review" && !hasFindings) interp.intent = heuristicIntent(command, false);
-  } catch {
-    interp = { intent: heuristicIntent(command, hasFindings), section: "", plan: [] };
-  }
-
-  const target = resolveSection(doc, interp.section);
-  const plan = interp.plan?.length ? interp.plan : defaultPlan(interp.intent, target?.heading);
-
-  let ops: EditOp[] = [];
+  const ops: EditOp[] = [];
   const added: Citation[] = [];
   const sources: Evidence[] = [];
+  const notes: string[] = [];
+  const plan: string[] = []; // the model's per-step reasoning, surfaced in the UI
+  const cited = new Set(Object.values(doc.citations).map((c) => (c.csl.title ? normalizeTitle(c.csl.title) : "")));
+  const titleToCiteId = new Map<string, string>(); // dedup: normalized title -> existing citeId
+  for (const [id, c] of Object.entries(doc.citations)) if (c.csl.title) titleToCiteId.set(normalizeTitle(c.csl.title), id);
+  const sxToCite = new Map<string, string>(); // search candidate Sx -> citeId minted this run
+  const searchCache = new Map<string, WorkRecord>(); // Sx id -> real record (grounding)
+  let searchSeq = 0;
+  let answer: string | undefined;
 
-  if (interp.intent === "address_review" && hasFindings) {
-    const r = await addressReview(doc, findings, cfg);
-    ops = r.ops;
-    added.push(...r.added);
-    sources.push(...r.sources);
-    notes.push(...r.notes);
-    if (!ops.length) notes.push("Couldn't auto-action the findings — apply them individually from the review panel.");
-  } else if (interp.intent === "add_support") {
-    const sec = target || doc.sections[0];
-    if (sec) {
-      const query = `${sec.heading.replace(/^\d+\s*/, "")} ${truncate(sectionText(doc, sec), 200)} ${doc.meta.title}`;
-      const [oa, s2] = await Promise.all([openAlexSearch(query, 6), s2Search(query, 4)]);
-      const cited = new Set(Object.values(doc.citations).map((c) => (c.csl.title ? normalizeTitle(c.csl.title) : "")));
-      const cands = dedupe([...oa, ...s2]).filter((r) => r.csl.title && !cited.has(normalizeTitle(r.csl.title))).slice(0, 10);
-      if (cands.length) {
-        const blocks = sec.blocks.map((b) => `${b.id} :: ${truncate(blockText(b, doc.citations, doc.meta.detected_style), 220)}`).join("\n");
-        const numbered = cands.map((r, i) => `[${i}] ${r.csl.title} (${r.csl.issued?.["date-parts"]?.[0]?.[0] || "?"}). ${truncate(r.abstract || "", 160)}`).join("\n");
-        try {
-          const pick = await llmJSON<{ attach: { index: number; blockId: string; rationale: string; confidence: number }[] }>(
-            cfg,
-            'Attach up to 2 of the CANDIDATE papers (all real, retrieved) to the most relevant block, to support a claim that currently lacks a citation. Only use candidates by index; never invent one. Pick the blockId from those provided. Return JSON {"attach":[{"index":number,"blockId":string,"rationale":string,"confidence":number}]}.',
-            `BLOCKS:\n${blocks}\n\nCANDIDATES:\n${numbered}`
-          );
-          for (const a of (pick.attach || []).slice(0, 2)) {
-            const r = cands[a.index];
-            const cit = r && citationFromRecord(r);
-            const block = sec.blocks.find((b) => b.id === a.blockId) || sec.blocks[0];
-            if (!cit || !block) continue;
-            const citeId = uid("c");
-            ops.push({ op: "add_citation_to_store", citeId, citation: cit });
-            ops.push({ op: "insert_citation", blockId: block.id, citeId });
-            added.push(cit);
-            sources.push(recordEvidence(r));
-            notes.push(`Added "${truncate(cit.csl.title || "", 70)}" — ${a.rationale}`);
-          }
-        } catch (e: any) {
-          notes.push(`Citation selection failed (${e.message}).`);
-        }
-      } else {
-        notes.push("No uncited supporting papers found for this section — nothing invented.");
-      }
-    }
-  } else {
-    // shorten / generic: rewrite blocks with the placeholder protocol.
-    const sec = target || doc.sections[0];
-    const blocks = (sec ? sec.blocks : doc.sections.flatMap((s) => s.blocks)).slice(0, 8);
-    const payload = blocks.map((b) => `${b.id} :: ${blockToPlaceholders(b)}`).join("\n\n");
-    const instruction =
-      interp.intent === "shorten"
-        ? "Rewrite each block to be about 30-40% shorter while preserving meaning."
-        : `Apply this instruction to each block: "${command}".`;
+  const messages: ChatMsg[] = [
+    { role: "system", content: `${ROLE_AND_RULES}\n\nTOOLS:\n${TOOLS_DOC}\n\nPAPER:\n${paperContextForAgent(doc, findings)}` },
+    {
+      role: "user",
+      content: `User request: "${command}"\n\nReturn ONLY one JSON object for your next tool call: {"thought": string, "tool": one of ${TOOL_NAMES.join("|")}, "args": object}.`,
+    },
+  ];
+
+  for (let step = 0; step < MAX_STEPS; step++) {
+    let decision: { thought?: string; tool?: string; args?: any };
     try {
-      const res = await llmJSON<{ blocks: { blockId: string; text: string }[] }>(
-        cfg,
-        `${instruction} CRITICAL: keep every [[cite:ID]] placeholder exactly as-is; never delete, alter, or invent one. Return JSON {"blocks":[{"blockId":string,"text":string}]}.`,
-        payload
-      );
-      for (const r of res.blocks || []) {
-        const orig = blocks.find((b) => b.id === r.blockId);
-        if (!orig) continue;
-        let text = r.text;
-        // Repair loop: re-append any dropped placeholders (no silent loss).
-        const want = citeIdsInText(blockToPlaceholders(orig));
+      const raw = await llmChat(cfg, messages, { json: true });
+      decision = extractJSON(raw);
+      messages.push({ role: "assistant", content: raw });
+    } catch (e: any) {
+      notes.push(`Agent step failed (${e.message}).`);
+      break;
+    }
+
+    const tool = String(decision.tool || "").trim().toLowerCase();
+    const args = decision.args || {};
+    if (decision.thought) plan.push(truncate(String(decision.thought), 180));
+
+    // ---- terminal tools ----
+    if (tool === "answer") {
+      answer = String(args.text ?? decision.thought ?? "").trim() || "I couldn't find enough in the paper to answer that.";
+      break;
+    }
+    if (tool === "finish") {
+      if (args.summary) notes.push(String(args.summary));
+      break;
+    }
+
+    // ---- acting tools ----
+    let obs = "";
+    if (tool === "search_literature") {
+      const q = String(args.query || args.q || command).trim();
+      const hits = (await Promise.all([openAlexSearch(q, 6), s2Search(q, 4)])).flat();
+      const fresh = dedupe(hits).filter((r) => r.csl.title && !cited.has(normalizeTitle(r.csl.title))).slice(0, 8);
+      if (!fresh.length) {
+        obs = "No new, uncited papers matched that query. Refine the query or do NOT invent a source.";
+      } else {
+        const lines = fresh.map((r) => {
+          const id = `S${++searchSeq}`;
+          searchCache.set(id, r);
+          const yr = r.csl.issued?.["date-parts"]?.[0]?.[0] || "?";
+          return `${id} | ${r.csl.title} (${yr}) | ${truncate(r.abstract || "", 150)}`;
+        });
+        obs = `Found ${fresh.length} real candidate(s) — cite by Sx id:\n${lines.join("\n")}`;
+      }
+    } else if (tool === "cite_block") {
+      const rec = searchCache.get(String(args.candidate ?? args.candidate_id ?? args.id ?? ""));
+      const found = findBlock(doc, String(args.blockId ?? args.block_id ?? ""));
+      if (!rec) {
+        obs = "Unknown candidate id. Call search_literature first, then cite a returned Sx id.";
+      } else if (!found) {
+        obs = `No block with id "${args.blockId ?? args.block_id ?? ""}". Use a [blockId] shown in the PAPER.`;
+      } else {
+        const cit = citationFromRecord(rec);
+        if (!cit || !cit.csl.title) {
+          obs = "That candidate can't be grounded (no DOI/id). Pick a different Sx.";
+        } else if (cited.has(normalizeTitle(cit.csl.title))) {
+          obs = `Already cited: "${truncate(cit.csl.title, 60)}". Choose another or finish.`;
+        } else {
+          const key = normalizeTitle(cit.csl.title);
+          cited.add(key);
+          const citeId = uid("c");
+          titleToCiteId.set(key, citeId);
+          ops.push({ op: "add_citation_to_store", citeId, citation: cit });
+          ops.push({ op: "insert_citation", blockId: found.block.id, citeId });
+          added.push(cit);
+          sources.push(recordEvidence(rec));
+          notes.push(`Cited "${truncate(cit.csl.title, 60)}" — ${truncate(String(args.rationale || "supports the claim"), 100)}`);
+          obs = `Citation attached to ${found.block.id}.`;
+        }
+      }
+    } else if (tool === "rewrite_block") {
+      const found = findBlock(doc, String(args.blockId ?? args.block_id ?? ""));
+      if (!found) {
+        obs = `No block with id "${args.blockId ?? args.block_id ?? ""}". Use a [blockId] shown in the PAPER.`;
+      } else {
+        let text = String(args.text ?? args.new_text ?? "");
+        // Ground any [[cite:Sx]] / [Sx] the model placed inline (precise citing during a
+        // rewrite); unknown Sx are stripped so no ungrounded marker reaches the paper.
+        text = groundCandidateMarkers(text, { searchCache, cited, titleToCiteId, sxToCite, ops, added, sources, notes });
+        // No silent citation loss: re-append any [[cite:id]] the rewrite dropped.
+        const want = citeIdsInText(blockToPlaceholders(found.block));
         const got = new Set(citeIdsInText(text));
         const dropped = want.filter((id) => !got.has(id));
         if (dropped.length) {
           text = text.replace(/\s*$/, "") + " " + dropped.map((id) => `[[cite:${id}]]`).join(" ");
           notes.push(`Re-anchored ${dropped.length} citation(s) the rewrite had dropped (no citation is lost).`);
         }
-        ops.push({ op: "rewrite_block", blockId: r.blockId, text_with_placeholders: text });
+        ops.push({ op: "rewrite_block", blockId: found.block.id, text_with_placeholders: text });
+        obs = `Rewrote ${found.block.id}.`;
       }
-    } catch (e: any) {
-      notes.push(`Rewrite failed (${e.message}).`);
+    } else if (tool === "apply_findings") {
+      if (!findings.length) {
+        obs = "No peer-review findings are available. Ask the user to run a review first, or use search_literature.";
+      } else {
+        const r = await addressReview(doc, findings, cited);
+        ops.push(...r.ops);
+        added.push(...r.added);
+        sources.push(...r.sources);
+        notes.push(...r.notes);
+        obs = r.added.length ? `Grounded and attached ${r.added.length} citation(s) from the findings.` : "Couldn't auto-ground the findings into real sources.";
+      }
+    } else {
+      obs = `Unknown tool "${tool}". Valid tools: ${TOOL_NAMES.join(", ")}.`;
     }
+
+    messages.push({
+      role: "user",
+      content: `Observation: ${obs}\n\nNext tool call as JSON, or {"tool":"finish","args":{"summary":"…"}} when the edits are done.`,
+    });
   }
 
   // Apply (staged) -> integrity gate -> diffs.
@@ -308,6 +442,8 @@ export async function runEditCommand(
     }
   }
 
+  if (!answer && !ops.length && !notes.length) notes.push("No changes proposed.");
+
   return {
     id: uid("cs"),
     command,
@@ -318,28 +454,6 @@ export async function runEditCommand(
     sources,
     integrity,
     notes,
+    answer,
   };
-}
-
-function dedupe(records: WorkRecord[]): WorkRecord[] {
-  const seen = new Set<string>();
-  const out: WorkRecord[] = [];
-  for (const r of records) {
-    const k = r.external_ids.DOI?.toLowerCase() || (r.csl.title ? normalizeTitle(r.csl.title) : "");
-    if (!k || seen.has(k)) continue;
-    seen.add(k);
-    out.push(r);
-  }
-  return out;
-}
-
-function defaultPlan(intent: Intent, section?: string): string[] {
-  const where = section ? ` in "${section}"` : "";
-  if (intent === "address_review")
-    return ["Read the peer-review findings", "Re-ground each flagged claim / missing work in a real source", "Attach the citation and run the integrity check"];
-  if (intent === "add_support")
-    return [`Read the claims${where}`, "Search OpenAlex + Semantic Scholar", "Keep only real, uncited papers", "Attach the best support and run the integrity check"];
-  if (intent === "shorten")
-    return [`Rewrite each block${where} more concisely`, "Preserve every citation placeholder", "Run the integrity check"];
-  return [`Apply the instruction${where}`, "Preserve citations", "Run the integrity check"];
 }
