@@ -80,10 +80,14 @@ export async function llmChat(
   }
 
   // OpenAI
+  // The gpt-5 family and o-series reasoning models reject any temperature other than
+  // the default (1) — sending one returns a 400. Only pass temperature to models that
+  // accept a custom value (gpt-4 and earlier); for the rest we omit it and use default.
+  const acceptsTemperature = !/^(o\d|gpt-5)/i.test(cfg.model);
   const body: any = {
     model: cfg.model,
     messages,
-    temperature,
+    ...(acceptsTemperature ? { temperature } : {}),
     ...(opts.json ? { response_format: { type: "json_object" } } : {}),
   };
   const data = await postJSON("https://api.openai.com/v1/chat/completions", body, {
